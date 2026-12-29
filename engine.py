@@ -151,7 +151,11 @@ def run(kind,target,bank,exe,api,cancel,progress,review=None,options=None):
     start=time.monotonic()
     options=options or {}
     is_bench=kind in ('bench','tools')
-    version=pelican.VERSION if kind=='visual' else (benchmark.VERSION if is_bench else bank.version)
+    if kind=='motion':
+        import motion_report
+        version=motion_report.VERSION
+    else:
+        version=pelican.VERSION if kind=='visual' else (benchmark.VERSION if is_bench else bank.version)
     result=dict(**target,kind=kind,ts=time.time(),version=version)
     if options.get('pair'): result['pair']=options['pair']
     models=[]
@@ -166,7 +170,12 @@ def run(kind,target,bank,exe,api,cancel,progress,review=None,options=None):
             return client.ask_cli(exe,target['model'],target['effort'],prompt,files,cancel,remember,is_bench,diag=diag)
         return client.ask_cli(exe,target['model'],target['effort'],prompt,files,cancel,remember,is_bench)
     try:
-        if kind=='visual':
+        if kind=='motion':
+            client.check(cancel)
+            progress('正在独立空目录中生成鹈鹕骑行动画…')
+            try: result.update(motion_report.run(exe,target,cancel))
+            except ValueError as exc: raise RuntimeError(str(exc)) from None
+        elif kind=='visual':
             result.update(pelican.run(ask,progress))
         elif is_bench:
             result.update(benchmark.run(ask,progress,level=options.get('level',0),
@@ -194,5 +203,6 @@ def run(kind,target,bank,exe,api,cancel,progress,review=None,options=None):
     except Exception as exc:
         result['error']=f'检测未完成（{type(exc).__name__}）。请运行设置中的离线自检。'
     client.check(cancel)
-    result.update(seconds=round(time.monotonic()-start,1),reported=', '.join(models))
+    result.setdefault('seconds',round(time.monotonic()-start,1))
+    result.setdefault('reported',', '.join(models))
     return result

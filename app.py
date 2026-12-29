@@ -25,7 +25,7 @@ from pages import History,Settings,ApiDialog,detail,note
 from dashboard import Dashboard
 from design import *
 
-APPNAME='Codex Sentinel 2.1'
+APPNAME='Codex Sentinel 2.2'
 APPICON=engine.ROOT/'sentinel.ico'
 class Window(QWidget):
     def __init__(self,folder,testing=False):
@@ -76,7 +76,7 @@ class Window(QWidget):
         self.set_pin_icon()
         self.topbar=QWidget()
         header=arrange(QHBoxLayout,self.topbar,(0,0,4,0),5)
-        pack(header,logo,label('Codex Sentinel',TEXT,17,True),label(' 2.1',MINT,11,True),1,self.pin,
+        pack(header,logo,label('Codex Sentinel',TEXT,17,True),label(' 2.2',MINT,11,True),1,self.pin,
              tool('mini','切换到悬浮条',self.toggle_mini),
              tool('min','最小化',self.showMinimized),tool('close','关闭或收至托盘',self.close))
         self.topbar.mousePressEvent=self.drag
@@ -178,7 +178,7 @@ class Window(QWidget):
         menu=QMenu(self)
         for name,fn in [('显示主面板',self.show_full),('悬浮条',self.show_mini),('指纹检测',lambda:self.request('finger')),
                         ('能力测试',lambda:self.request('bench')),('工具诊断',lambda:self.request('tools')),
-                        ('鹈鹕 SVG 测试',self.studio),('选择监测会话',self.pick_session),('暂停或恢复监测',self.pause),('退出',self.quit)]:
+                        ('鹈鹕动画测试',self.studio),('选择监测会话',self.pick_session),('暂停或恢复监测',self.pause),('退出',self.quit)]:
             if name=='退出': menu.addSeparator()
             action=menu.addAction(name)
             action.triggered.connect(lambda _,f=fn:f())
@@ -372,7 +372,7 @@ class Window(QWidget):
         kinds=(['finger']*(api.get('rounds',1) if api else self.cfg['rounds'])) if kind in ('finger','deep') else [kind]
         if kind=='deep': kinds.append('bench')
         if pair: kinds=['bench','bench']
-        if artists: kinds=['visual']*len(artists)
+        if artists: kinds=[kind]*len(artists)
         if len(kinds)>self.cfg['limit']-self.db.used():
             if automatic: return self.message('今日剩余轮数不足，计划已跳过',AMBER)
             return note(self,'今日剩余轮数不足','请减少检测轮数，或在设置中更改上限。')
@@ -386,8 +386,10 @@ class Window(QWidget):
             eff=' 与 '.join(pair) if pair else target['effort'] or '默认'
             text=f"{target['model']}   /   {eff}\n{host}\n\n将启动 {calls}，计入今日 {len(kinds)} 轮。实际用量按服务商计费或扣减订阅额度。"
             if artists:
-                text='\n'.join(f"第{i}幅    {a['model']}  /  {a['effort'] or '默认'}" for i,a in enumerate(artists,1))
+                text='\n'.join(f"第{i}组    {a['model']}  /  {a['effort'] or '默认'}" for i,a in enumerate(artists,1))
                 text+=f'\n\n使用本机 Codex CLI，启动 {len(artists)} 次独立会话，计入 {len(artists)} 轮，消耗账号额度。完成后将作品和来源存入本机历史并打开离线 HTML。'
+                if kind=='motion':
+                    text+='\n\n每次从独立空目录开始，只发送同一句题面。使用 CLI 登录和内置指令，不加载当前项目和个人配置。动画将在浏览器的隔离框架内运行。'
             if kind=='finger' and not engine.model_key(target['model'],self.bank.models):
                 text+='\n\n此模型未收录，只能比较近似候选，无法核实一致性。'
             if kind=='tools': text+='\n\n只读两份临时文件，单独检查工具是否可用，不计入能力基线。'
@@ -395,7 +397,7 @@ class Window(QWidget):
                 level=self.cfg['level'] or (3 if pair else 0)
                 text+='\n\n难度与长文本目标   '+benchmark.profile(level,self.cfg['context_level'])+' token。CLI 自身指令和推理还会产生额外用量。'
                 if pair: text+='\n两组使用相同题目，单独保存，不计入预警基线。'
-            if not api: text+='\n\n使用现有 CLI 配置。采样与当前聊天相互独立。'
+            if not api and kind!='motion': text+='\n\n使用现有 CLI 配置。采样与当前聊天相互独立。'
             ok=note(self,'开始'+ledger.KINDS[kind]+'检测？',text,True)
             self.modal=False
             if not ok: return
@@ -433,7 +435,7 @@ class Window(QWidget):
         self.index=self.total-len(self.batch)
         if self.pair: target=dict(target,effort=self.pair[self.index-1])
         if self.artists: target=self.artists[self.index-1]
-        if kind in ('finger','bench','token','tools','visual'):
+        if kind in ('finger','bench','token','tools','visual','motion'):
             try: self.db.spend()
             except RuntimeError as e:
                 return self.finish(str(e),AMBER)
@@ -489,13 +491,13 @@ class Window(QWidget):
             self.home.draw()
             if self.tab==1: self.history.refresh()
             if r.get('error'):
-                if self.drawings: r['error']+='\n第一幅已保存，可在「历史作品」中打开。'
+                if self.drawings: r['error']+='\n第一组已保存，可在「历史作品」中打开。'
                 self.finish(r['error'],RED)
                 if self.automatic or not self.isVisible():
                     self.notify('检测未完成',r['error'],r)
                 else: note(self,'检测失败',r['error'])
                 return
-            if r['kind']=='visual': self.drawings.append(r)
+            if r['kind'] in ('visual','motion'): self.drawings.append(r)
             if r['status'] in WARN+CHECK:
                 reason='、'.join(r.get('signals',[])) or r.get('note') or '测试项缺少读取证据，本轮未纳入基线。'
                 self.notify(r['status'],r['model']+'  ·  '+reason,r)
@@ -505,11 +507,11 @@ class Window(QWidget):
                 return self.next_job()
             summary=f"已完成 {self.total} 轮   ·   {r['status']}"
             self.finish(summary,color(r['status']))
-            if r['kind']=='visual':
+            if r['kind'] in ('visual','motion'):
                 if self.isVisible() and not self.ismini:
                     from visual_ui import shown
                     shown(self,self.drawings)
-                else: self.notify('画作已保存','在「历史 → 历史作品」查看 HTML 报告。',r)
+                else: self.notify('作品已保存','在「历史 → 历史作品」查看 HTML 报告。',r)
                 return
             if not self.automatic and self.isVisible() and not self.ismini:
                 if r['source']=='API' or self.total>1 or r['kind']=='review': self.switch(1)
@@ -532,7 +534,7 @@ class SingleInstance:
     def __init__(self,test=False):
         dll=ctypes.windll.kernel32
         dll.CreateEventW.restype=ctypes.c_void_p
-        name='Local\\CodexSentinel.Window.2.1'
+        name='Local\\CodexSentinel.Window.2.2'
         if test: name+='.'+str(os.getpid())
         self.handle=ctypes.c_void_p(dll.CreateEventW(None,False,False,name))
         self.duplicate=dll.GetLastError()==183
@@ -588,18 +590,20 @@ def offline_test(folder):
         probe=benchmark.run(local_probe,lambda _: None,seed=35,context_level=1)
         assert len(probe['details'])==8 and probe['details'][-1]['score']==100
         assert 6<=probe['actual_calls']<=10 and views_v2.text_score(None)=='—'
-        import pelican,visual_ui
-        report=pelican.sample()
-        assert 'PAYLOAD64' not in report and '鹈鹕骑自行车' in report
+        import motion_report,motion_safety,visual_ui
+        report=motion_report.sample()
+        assert 'PAYLOAD64' not in report and 'sandbox' in report
         (folder/'offline-demo.html').write_text(report,encoding='utf8')
-        for i,letter in enumerate('ab'):
-            svg=pelican.sanitize((engine.ROOT/'demo'/f'pelican-{letter}.svg').read_text(encoding='utf8'))
-            win.db.add(dict(kind='visual',model='offline-demo',source='Codex',reported='',
-                provider='offline',seconds=0,version=pelican.VERSION,svg=svg,
-                pair='qa',effort=['low','ultra'][i]))
+        # Only the disposable QA database contains the demo. Deliberately omit
+        # model samples, credentials and CLI-generated provenance.
+        animation=motion_safety.extract((engine.ROOT/'animation-preview'/'index.html').read_text(encoding='utf8'))
+        assert motion_safety.detect_animation(animation)
+        win.db.add(dict(kind='motion',model='离线演示',source='本机示例',reported='',
+              provider='offline',seconds=0,version=motion_report.VERSION,svg=animation,
+              effort='',demo=True))
         picker=visual_ui.Studio(win,True,win.db.rows[0])
-        assert len(picker.selection())==2 and not picker.items.item(0).icon().isNull()
-        assert 'PAYLOAD64' not in pelican.build(win.db,picker.selection())
+        assert len(picker.selection())==1 and not picker.items.item(0).icon().isNull()
+        assert not picker.svg.isEnabled() and picker.selection()[0]['animated']
         picker.show()
         app.processEvents()
         picker.grab().save(str(folder/'gallery.png'))
@@ -630,7 +634,7 @@ def offline_test(folder):
             prediction=result['prediction'],confidence=result['probability'],tray=QSystemTrayIcon.isSystemTrayAvailable(),
             cli=bool(client.find_cli()),single_instance=second.duplicate,quota=0,
             dimensions=len(probe['details']),adaptive_calls=probe['actual_calls'],
-            context_percent=win.home.meter.bar.value()/10,svg_works=picker.items.count()),indent=2),encoding='utf8')
+            context_percent=win.home.meter.bar.value()/10,motion_demo=picker.items.count()),indent=2),encoding='utf8')
     return 0
 
 def main():

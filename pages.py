@@ -152,7 +152,7 @@ class ApiDialog(QDialog):
         return ['finger','token'][self.kind.currentIndex()],target,api
 
 def detail(app,r):
-    if r['kind']=='visual' and not r.get('error'):
+    if r['kind'] in ('visual','motion') and not r.get('error'):
         return app.studio(True,r)
     if r.get('version')==benchmark.VERSION and r.get('kind') in ('bench','tools') and not r.get('error'):
         from views_v2 import show_report
@@ -261,6 +261,9 @@ class History(QWidget):
             stat=r['status']
             val=r.get('prediction') or r.get('tokenizer') or ''
             if r['kind']=='visual': val='鹈鹕骑自行车'
+            if r['kind']=='motion' and not r.get('error'):
+                val='动画 HTML' if r.get('animated') else '无明显动画'
+                if r.get('imported'): val+='  ·  导入'
             if 'score' in r: val=f"{r['score']} 分"
             if r['kind']=='bench': val+='  ·  '+r.get('profile','旧版')
             if r.get('probability') is not None: val+='  '+percent(r['probability'])
@@ -283,15 +286,15 @@ RUN_KEY=r"Software\Microsoft\Windows\CurrentVersion\Run"
 def autostart():
     try:
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER,RUN_KEY) as k:
-            return winreg.QueryValueEx(k,'CodexSentinel2')[0]
+            return winreg.QueryValueEx(k,'CodexSentinel2.2')[0]
     except OSError: return ''
 def set_start(value):
     if not getattr(sys,'frozen',False): return
     existing=autostart()
     if bool(existing)==value and (not value or sys.executable in existing): return
     with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER,RUN_KEY,0,winreg.KEY_SET_VALUE) as k:
-        if value: winreg.SetValueEx(k,'CodexSentinel2',0,winreg.REG_SZ,f'"{sys.executable}" --tray')
-        elif existing: winreg.DeleteValue(k,'CodexSentinel2')
+        if value: winreg.SetValueEx(k,'CodexSentinel2.2',0,winreg.REG_SZ,f'"{sys.executable}" --tray')
+        elif existing: winreg.DeleteValue(k,'CodexSentinel2.2')
 
 class Settings(QWidget):
     def __init__(self,app):

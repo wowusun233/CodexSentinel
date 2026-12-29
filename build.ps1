@@ -2,7 +2,10 @@
 [CmdletBinding()]
 param(
     [switch]$Install,
-    [switch]$CheckOnly
+    [switch]$CheckOnly,
+    [switch]$PortableFolder,
+    [string]$BuildFolder = 'build-v2.2',
+    [string]$OutputFolder = 'dist-v2.2'
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -33,6 +36,8 @@ try {
         'bank/data.bin' = 'bank'
         'bank/check.json' = 'bank'
         'visual_template.html' = '.'
+        'motion_template.html' = '.'
+        'animation-preview/index.html' = 'animation-preview'
         'demo/pelican-a.svg' = 'demo'
         'demo/pelican-b.svg' = 'demo'
         'sentinel.ico' = '.'
@@ -47,10 +52,11 @@ try {
         Write-Host 'Build prerequisites verified.'
         return
     }
+    $format = if ($PortableFolder) { '--onedir' } else { '--onefile' }
     $options = @(
-        '--noconfirm', '--clean', '--noupx', '--onefile', '--windowed',
-        '--name', 'CodexSentinel-v2.1', '--icon', 'sentinel.ico',
-        '--distpath', 'dist-v2.1', '--workpath', 'build-v2.1',
+        '--noconfirm', '--clean', '--noupx', $format, '--windowed',
+        '--name', 'CodexSentinel-v2.2', '--icon', 'sentinel.ico',
+        '--distpath', $OutputFolder, '--workpath', $BuildFolder,
         '--collect-data', 'lmfpd', '--collect-data', 'certifi'
     )
     foreach ($entry in $data.GetEnumerator()) {
@@ -74,15 +80,27 @@ try {
     }
     & $python -X utf8 -m PyInstaller @options app.py
     if ($LASTEXITCODE) { throw 'PyInstaller build failed.' }
-    $output = Get-Item -LiteralPath 'dist-v2.1\CodexSentinel-v2.1.exe'
+    if ($PortableFolder) {
+        $dir = Join-Path $OutputFolder 'CodexSentinel-v2.2'
+        $bundled = Join-Path $dir '_internal'
+        foreach ($resource in $data.Keys) {
+            if (!(Test-Path -LiteralPath (Join-Path $bundled $resource))) { throw "Missing folder resource: $resource" }
+        }
+        if (!(Test-Path -LiteralPath (Join-Path $dir 'CodexSentinel-v2.2.exe'))) { throw 'Missing executable.' }
+        Write-Host "Built portable folder $dir"
+        return
+    }
+    $output = Get-Item -LiteralPath (Join-Path $OutputFolder 'CodexSentinel-v2.2.exe')
     $inspect = @'
 from PyInstaller.archive.readers import CArchiveReader
 from pathlib import Path
-pkg = CArchiveReader("dist-v2.1/CodexSentinel-v2.1.exe")
+import sys
+pkg = CArchiveReader(sys.argv[1])
 archive = {k.replace(chr(92), "/") for k in pkg.toc}
 required = {"bank/data.bin", "bank/check.json", "sentinel.ico", "tokenizer_bank.json",
             "LICENSE-Dubias.txt", "lmfpd/templates.json", "certifi/cacert.pem",
-            "demo/pelican-a.svg","demo/pelican-b.svg","visual_template.html"}
+            "demo/pelican-a.svg","demo/pelican-b.svg","visual_template.html",
+            "motion_template.html","animation-preview/index.html"}
 required.update(p.as_posix() for p in Path("licenses").rglob("*") if p.is_file())
 if missing := required - archive:
     raise SystemExit("Missing EXE resources: " + ", ".join(sorted(missing)))
@@ -90,7 +108,7 @@ if not any(name.endswith("/qwindows.dll") for name in archive):
     raise SystemExit("Missing Qt Windows platform plugin.")
 print(f"Verified {len(required)} bundled resources and Qt's Windows platform plugin.")
 '@
-    $inspect | & $python -B -
+    $inspect | & $python -B - $output.FullName
     if ($LASTEXITCODE) { throw 'The single-file archive failed verification.' }
     Write-Host ("Built {0} ({1:N1} MiB)" -f $output.FullName, ($output.Length / 1MB))
 }

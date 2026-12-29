@@ -12,7 +12,8 @@ DEFAULT = dict(model='', effort='', cli='', mode='智能提醒', interval=180, r
                limit=12, quiet=False, start_hour=23, end_hour=8, notify=True, paused=False,
                pin=False, opacity=100, watch=True, samples=True, close_tray=True,
                level=0, context_level=2, session_id='')
-KINDS = {'finger':'指纹', 'bench':'能力', 'token':'分词器', 'review':'重算','tools':'工具诊断','visual':'鹈鹕 SVG'}
+KINDS = {'finger':'指纹', 'bench':'能力', 'token':'分词器', 'review':'重算','tools':'工具诊断',
+         'visual':'鹈鹕静态图','motion':'鹈鹕动画'}
 WARN = ('指纹持续不符', '能力持续下降', '单项持续下降','分词器不符')
 CHECK = ('建议复测','能力波动','单项波动','工具待核验','工具回答有误','候选交替','版本相近')
 def nowstr(ts):
@@ -68,6 +69,9 @@ def assess(item, history):
     same = [r for r in history if comparable(item,r) and not r.get('error')]
     if item.get('error'):
         return '检测失败'
+    if kind=='motion':
+        if item.get('playback') and item['playback']!=['moving']: return '播放待核验'
+        return '动画已保存' if item.get('animated') else '未检测到动画'
     if kind=='visual':
         return '作品已保存'
     if kind == 'token':
@@ -111,10 +115,11 @@ class Ledger:
     def __init__(self, folder):
         self.folder=Path(folder)
         self.folder.mkdir(parents=True, exist_ok=True)
-        # v1 may still be running. Take a read-only SQLite snapshot once.
-        legacy=self.folder/'sentinel-v2.db'
+        # Older releases may still be running. Copy only the newest schema once.
+        legacy=self.folder/'sentinel-v2.1.db'
+        if not legacy.is_file(): legacy=self.folder/'sentinel-v2.db'
         if not legacy.is_file(): legacy=self.folder/'sentinel.db'
-        path=self.folder/'sentinel-v2.1.db'
+        path=self.folder/'sentinel-v2.2.db'
         first=not path.exists() and legacy.is_file()
         if first:
             import uuid
@@ -167,6 +172,18 @@ class Ledger:
     def add(self, row):
         row=dict(row)
         art=row.pop('svg',None)
+        if row['kind']=='motion':
+            # This column is never a directly executable file or a Qt preview.
+            # Validate on all write paths, including imported reports.
+            row.pop('reply',None)
+            if not row.get('error'):
+                import motion_safety
+                try:
+                    art=motion_safety.extract(art)
+                    row['animated']=motion_safety.detect_animation(art)
+                except ValueError as exc:
+                    art=None
+                    row['error']=str(exc)
         data=row.pop('samples',None) if 'samples' in row else None
         if not self.cfg['samples']:
             data=None
@@ -175,7 +192,7 @@ class Ledger:
         with self.db:
             cur=self.db.execute('INSERT INTO history(data,samples) VALUES(?,?)',
                 (json.dumps(row,ensure_ascii=False), json.dumps(data) if data else None))
-            if art and row['kind']=='visual' and not row.get('error'):
+            if art and row['kind'] in ('visual','motion') and not row.get('error'):
                 self.db.execute('INSERT INTO artwork(id,svg) VALUES(?,?)',(cur.lastrowid,art))
         row.update(id=cur.lastrowid,stored=bool(data))
         self.rows.insert(0,row)
@@ -183,7 +200,7 @@ class Ledger:
 
     def artwork(self,i):
         r=self.db.execute('SELECT svg FROM artwork WHERE id=?',(i,)).fetchone()
-        if not r: raise ValueError('找不到这幅画的 SVG。')
+        if not r: raise ValueError('找不到该作品的本地内容。')
         return r[0]
 
     def samples(self,i):
@@ -193,7 +210,8 @@ class Ledger:
 def export_rows(rows, path):
     fields=['time','kind','model','effort','source','reported','reported_effort','version','status','prediction',
             'probability','score','base','delta','profile','path_mode','baseline_n','threshold','signals','confirmed',
-            'pair','actual_calls','input_tokens','output_tokens','reasoning_tokens','tokenizer','seconds','note','error']
+            'pair','actual_calls','input_tokens','output_tokens','reasoning_tokens','tokenizer','seconds',
+            'animated','run_id','initial_entries','artifact_source','note','error']
     if str(path).lower().endswith('.csv'):
         with open(path,'w',encoding='utf-8-sig',newline='') as f:
             writer=csv.writer(f)

@@ -33,7 +33,7 @@ class Dashboard(QWidget):
         self.openbench=button('报告  ›',self.bench_detail,'link',23)
         self.test_tools=button('工具诊断',lambda:app.request('tools'),'link',23)
         self.compare=button('强度对照',app.compare,'link',23)
-        self.visual=button('鹈鹕 SVG',app.studio,'link',23)
+        self.visual=button('鹈鹕动画',app.studio,'link',23)
         self.profile=label('',MUTED,12)
         self.metrics=[]
         grid=arrange(QGridLayout,space=7)
