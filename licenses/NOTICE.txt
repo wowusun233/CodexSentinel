@@ -1,0 +1,47 @@
+﻿Codex Sentinel | 第三方组件和构建工具
+
+以下文件随源代码和可执行文件附带。版本来自本次构建环境。
+部分软件包仅用于构建，不参与日常检测。有关组件的条款请参阅各目录中的原文。
+
+CPython 3.14.6    Python/LICENSE.txt
+anyio 4.16.0    anyio/
+certifi 2026.11.20    certifi/
+h11 0.16.0    h11/
+httpcore 1.0.9    httpcore/
+httpx 0.29.0    httpx/
+idna 3.22    idna/
+lmfpd 0.4.0    lmfpd/
+numpy 2.5.5    numpy/
+PySide6_Essentials 6.12.1    Qt/
+shiboken6 6.12.1    Qt/
+socksio 1.0.0    socksio/
+typing_extensions 4.16.0    typing_extensions/
+altgraph 0.17.5    altgraph/
+packaging 26.4    packaging/
+pefile 2024.8.26    pefile/
+pillow 13.0.0    pillow/
+pyinstaller 6.22.3    pyinstaller/
+pyinstaller-hooks-contrib 2026.11    pyinstaller-hooks-contrib/
+pywin32-ctypes 0.2.3    pywin32-ctypes/
+setuptools 84.2.1    setuptools/
+
+Dubias / lmfpd、模型检测数据与分词器数据
+Copyright (c) 2026 xqy2006. MIT license.
+https://github.com/Ikaleio/dubias
+https://lm.ikale.io/docs/
+
+Qt 6.12.1, PySide6 and Shiboken6
+Copyright The Qt Company Ltd. and other contributors.
+These unmodified libraries are loaded dynamically. They are distributed
+under the GNU Lesser General Public License version 3. See Qt/LGPL-3.0.txt
+and Qt/GPL-3.0.txt. You may replace them, modify them and reverse engineer
+this application to debug your modifications to these libraries.
+The source project includes build.ps1. To use compatible modified Qt DLLs,
+replace the corresponding files in .venv/Lib/site-packages/PySide6 or
+shiboken6 and rebuild without -Install. You may also run app.py directly.
+Qt sources and third-party attribution information:
+https://code.qt.io/cgit/qt/qtbase.git/tree/?h=v6.12.1
+https://code.qt.io/cgit/pyside/pyside-setup.git/tree/?h=v6.12.1
+https://doc.qt.io/qt-6/licenses-used-in-qt.html
+
+Codex CLI is an external program. No Codex executable is redistributed.
