@@ -1,0 +1,35 @@
+# Build products, local packages and smoke tests
+/.venv/
+/build*/
+/dist*/
+/release/
+/qa*/
+*.spec
+*.exe
+*.zip
+*.log
+*.tmp
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Local settings, test replies and usage history
+.env
+.env.*
+.codex/
+*.db
+*.db-*
+*.sqlite*
+*.jsonl
+/motion-results/
+/retest*/
+/reference-pelican/
+/画作报告/
+/画作原件/
+/local-data/
+/archive/
+
+# Only the bundled animation library and thumbnails belong here.
+/reference/*
+!/reference/animation-library.bin
+!/reference/animation-previews/
