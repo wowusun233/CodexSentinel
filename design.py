@@ -9,6 +9,7 @@ import time
 from datetime import datetime
 from ledger import WARN,CHECK
 
+APP_VERSION='2.2.3'
 BG='#10151c'
 CARD='#171e28'
 MINT='#62e3bf'

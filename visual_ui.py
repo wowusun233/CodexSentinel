@@ -101,7 +101,7 @@ class Studio(QDialog):
         super().__init__(app)
         self.app=app
         self.targets=None
-        self.setWindowTitle('Codex Sentinel 2.2.2  ·  鹈鹕骑行与动画对比')
+        self.setWindowTitle(f'Codex Sentinel {APP_VERSION}  ·  鹈鹕骑行与动画对比')
         area=app.screen().availableGeometry()
         self.setFixedSize(min(area.width()-14,584),min(area.height()-54,688))
         self.ref_selected=None

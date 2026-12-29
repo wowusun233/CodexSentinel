@@ -370,7 +370,39 @@ class Settings(QWidget):
                  1,button('判读说明',lambda:QDesktopServices.openUrl(QUrl('https://lm.ikale.io/docs/results/')),'link',30)),
              label('离线自检只使用公开样本，不计入历史。检查更新会联系 Dubias 数据源，下载并在本机验证新版参考库。',DIM,12,wrap=True))
         pack(form,a,tests,b,c,e,1)
+        self._wheel_box=None
+        for box in self.findChildren(QSpinBox)+self.findChildren(QComboBox):
+            box.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+            box.installEventFilter(self)
+            # Clicks in the text area go to the embedded editor first.
+            if box.lineEdit() is not None:
+                box.lineEdit().installEventFilter(self)
         self.sync()
+
+    def eventFilter(self,widget,event):
+        box=widget.parentWidget() if isinstance(widget,QLineEdit) else widget
+        kind=event.type()
+        if kind==QEvent.Type.MouseButtonPress and event.button()==Qt.MouseButton.LeftButton:
+            self._wheel_box=box
+        elif kind==QEvent.Type.Wheel and (box is not self._wheel_box or not box.hasFocus()):
+            # Let Qt propagate to the scroll area, including high-resolution wheels.
+            event.ignore()
+            return True
+        elif kind==QEvent.Type.FocusOut and box is self._wheel_box:
+            # Opening the list transfers focus twice, once to the popup and once to its view.
+            if not (isinstance(box,QComboBox) and box.view().isVisible()):
+                self._wheel_box=None
+        elif kind==QEvent.Type.Hide and box is self._wheel_box:
+            self._wheel_box=None
+        return super().eventFilter(widget,event)
+
+    def mousePressEvent(self,event):
+        # A click on a label or blank card normally leaves keyboard focus unchanged.
+        if self._wheel_box is not None:
+            self._wheel_box.clearFocus()
+            self._wheel_box=None
+        super().mousePressEvent(event)
+
     def mode_changed(self):
         i=self.mode.currentIndex()
         self.interval.setEnabled(i>=2)

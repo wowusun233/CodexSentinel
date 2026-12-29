@@ -4,6 +4,7 @@
 
 | 版本 | 主要变化 |
 | --- | --- |
+| v2.2.3 | 设置页滚轮默认滚动页面。左键点选数字框或下拉框后才能用滚轮调值，点空白处或切走后恢复滚动页面。 |
 | [v2.2.2](https://github.com/wowusun233/CodexSentinel/tree/d270dfccb258efe92cbfb68fd7515d0524e107a4) | 保留模型完整回复，支持原作直开和导出，修复对比页内 SVG 引用显示问题。 |
 | [v2.2.1](https://github.com/wowusun233/CodexSentinel/tree/06c6a2ea3d3640949682c20edd7cc0ecc52b0972) | 内置 51 份参考动画，可按模型和思考强度筛选。 |
 | [v2.2.0](https://github.com/wowusun233/CodexSentinel/tree/7451eee853f333d5629a3db78330d4e768a3ba9e) | 每个测试使用独立空目录，支持 HTML 动画和盲评。 |

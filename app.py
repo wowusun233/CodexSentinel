@@ -26,7 +26,7 @@ from pages import History,Settings,ApiDialog,detail,note
 from dashboard import Dashboard
 from design import *
 
-APPNAME='Codex Sentinel 2.2.2'
+APPNAME='Codex Sentinel '+APP_VERSION
 APPICON=engine.ROOT/'sentinel.ico'
 class Window(QWidget):
     def __init__(self,folder,testing=False):
@@ -77,7 +77,7 @@ class Window(QWidget):
         self.set_pin_icon()
         self.topbar=QWidget()
         header=arrange(QHBoxLayout,self.topbar,(0,0,4,0),5)
-        pack(header,logo,label('Codex Sentinel',TEXT,17,True),label(' 2.2.2',MINT,11,True),1,self.pin,
+        pack(header,logo,label('Codex Sentinel',TEXT,17,True),label(' '+APP_VERSION,MINT,11,True),1,self.pin,
              tool('mini','切换到悬浮条',self.toggle_mini),
              tool('min','最小化',self.showMinimized),tool('close','关闭或收至托盘',self.close))
         self.topbar.mousePressEvent=self.drag
@@ -573,7 +573,7 @@ class SingleInstance:
         if test: name+='.'+str(os.getpid())
         self.handle=ctypes.c_void_p(dll.CreateEventW(None,False,False,name))
         self.duplicate=dll.GetLastError()==183
-        self.version_handle=ctypes.c_void_p(dll.CreateEventW(None,False,False,name+'.originals'))
+        self.version_handle=ctypes.c_void_p(dll.CreateEventW(None,False,False,name+'.'+APP_VERSION))
         self.old_instance=self.duplicate and dll.GetLastError()!=183
         if self.duplicate: dll.SetEvent(self.handle)
     def watch(self,w):
@@ -726,7 +726,7 @@ def main():
     instance=SingleInstance()
     if instance.duplicate:
         if instance.old_instance and '--tray' not in sys.argv:
-            note(None,'请先退出正在运行的旧版本','请右击托盘中的 Codex Sentinel 图标，选择「退出」，再启动 2.2.2。新版与旧版共用历史和设置。')
+            note(None,'请先退出正在运行的旧版本',f'请右击托盘中的 Codex Sentinel 图标，选择「退出」，再启动 {APP_VERSION}。新版与旧版共用历史和设置。')
         return 0
     folder=Path(os.environ.get('LOCALAPPDATA') or Path.home()/'AppData/Local')/'CodexSentinel'
     window=Window(folder)
