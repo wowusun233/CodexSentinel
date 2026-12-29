@@ -46,8 +46,8 @@ try {
     }
     $options = @(
         '--noconfirm', '--clean', '--noupx', '--onefile', '--windowed',
-        '--name', 'CodexSentinel', '--icon', 'sentinel.ico',
-        '--distpath', 'dist', '--workpath', 'build',
+        '--name', 'CodexSentinel-v2', '--icon', 'sentinel.ico',
+        '--distpath', 'dist-v2', '--workpath', 'build-v2',
         '--collect-data', 'lmfpd', '--collect-data', 'certifi'
     )
     foreach ($entry in $data.GetEnumerator()) {
@@ -71,11 +71,11 @@ try {
     }
     & $python -X utf8 -m PyInstaller @options app.py
     if ($LASTEXITCODE) { throw 'PyInstaller build failed.' }
-    $output = Get-Item -LiteralPath 'dist\CodexSentinel.exe'
+    $output = Get-Item -LiteralPath 'dist-v2\CodexSentinel-v2.exe'
     $inspect = @'
 from PyInstaller.archive.readers import CArchiveReader
 from pathlib import Path
-pkg = CArchiveReader("dist/CodexSentinel.exe")
+pkg = CArchiveReader("dist-v2/CodexSentinel-v2.exe")
 archive = {k.replace(chr(92), "/") for k in pkg.toc}
 required = {"bank/data.bin", "bank/check.json", "sentinel.ico", "tokenizer_bank.json",
             "LICENSE-Dubias.txt", "lmfpd/templates.json", "certifi/cacert.pem"}

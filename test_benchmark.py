@@ -5,7 +5,7 @@ import random
 import re
 import unittest
 
-import benchmark as b
+import benchmark_v1 as b
 
 
 def solve_puzzle(prompt):

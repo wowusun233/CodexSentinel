@@ -146,21 +146,27 @@ def context(model,effort,api=None):
         return dict(model=model,effort=effort,source='API',provider=ident)
     return dict(model=model,effort=effort,source='Codex',provider=client.provider())
 
-def run(kind,target,bank,exe,api,cancel,progress,review=None):
+def run(kind,target,bank,exe,api,cancel,progress,review=None,options=None):
     start=time.monotonic()
-    result=dict(**target,kind=kind,ts=time.time(),version=benchmark.VERSION if kind=='bench' else bank.version)
+    options=options or {}
+    is_bench=kind in ('bench','tools')
+    result=dict(**target,kind=kind,ts=time.time(),version=benchmark.VERSION if is_bench else bank.version)
+    if options.get('pair'): result['pair']=options['pair']
     models=[]
     def remember(name):
         if re.fullmatch(r'[\w./:-]{1,96}',name) and name not in models:
             models.append(name)
-    def ask(prompt,files=None):
+    def ask(prompt,files=None,diag=None):
         client.check(cancel)
         if api:
             return api_probe.ask(api['url'],api['key'],target['model'],target['effort'],api['protocol'],prompt,cancel,remember)
-        return client.ask_cli(exe,target['model'],target['effort'],prompt,files,cancel,remember,kind=='bench')
+        if diag is not None:
+            return client.ask_cli(exe,target['model'],target['effort'],prompt,files,cancel,remember,True,diag=diag)
+        return client.ask_cli(exe,target['model'],target['effort'],prompt,files,cancel,remember,is_bench)
     try:
-        if kind=='bench':
-            result.update(benchmark.run(ask,progress))
+        if is_bench:
+            result.update(benchmark.run(ask,progress,level=options.get('level',0),
+                context_level=options.get('context_level',2),seed=options.get('seed'),tools_only=kind=='tools'))
         elif kind=='token':
             result.update(api_probe.probe(api['url'],api['key'],target['model'],target['effort'],api['protocol'],cancel,progress))
             result['version']='Dubias tokenizer · 2026-12'

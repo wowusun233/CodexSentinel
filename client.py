@@ -3,10 +3,33 @@ import json
 import os
 from pathlib import Path
 import re
+import secrets
+import shutil
 import subprocess
 import tempfile
 import time
 import tomllib
+from contextlib import contextmanager
+
+@contextmanager
+def fixture_directory():
+    """Disposable, non-sensitive fixtures accessible to a read-only Windows sandbox."""
+    if os.name!='nt':
+        with tempfile.TemporaryDirectory(prefix='sentinel-',ignore_cleanup_errors=True) as d:
+            yield d
+        return
+    # Since CPython 3.13, TemporaryDirectory uses a Windows private DACL
+    # (mode 0700). That excludes the distinct sandbox identity. A fresh
+    # child with normal ACL inheritance preserves the parent's existing
+    # sandbox access; never change ACLs or grant new permissions.
+    root=Path(tempfile.gettempdir()).resolve()
+    path=root/('sentinel-fixture-'+secrets.token_hex(16))
+    path.mkdir(exist_ok=False)
+    try:
+        yield str(path)
+    finally:
+        if path.parent==root and not path.is_symlink() and not path.is_junction():
+            shutil.rmtree(path,ignore_errors=True)
 
 class Stopped(Exception):
     pass
@@ -54,11 +77,39 @@ def classify_error(s):
             return msg
     return 'Codex 没有完成请求，请检查 CLI 登录状态、模型名及服务配置。'
 
-def parse_cli(out,err,code,allow_tools,on_model):
+_TOOLS=frozenset(('command_execution','mcp_tool_call','web_search','file_change','collab_tool_call',
+                  'tool_call','dynamic_tool_call','image_view','image_generation'))
+
+def _empty_stats():
+    return dict(tool_calls=0,tool_success=0,tool_failed=0,tool_blocked=False,read_verified=False,
+                reason='',input_tokens=None,output_tokens=None,reasoning_tokens=None)
+
+def _failure_reason(text):
+    # Expose only fixed labels; the event may contain paths, command text or data.
+    text=text.casefold()
+    if any(t in text for t in ('access is denied','access denied','permission denied',
+        'unauthorizedaccessexception','permissiondenied','拒绝访问','拒绝了访问','没有权限')):
+        return '只读工具访问被拒绝，请检查临时目录与沙箱权限'
+    if any(t in text for t in ('pathnotfound','itemnotfoundexception','no such file',
+        'cannot find path','找不到路径','找不到指定的文件')):
+        return '工具未找到测试文件，请检查路径或沙箱可见性'
+    if any(t in text for t in ('blocked by policy','sandbox denied','sandbox failed',
+        'sandbox setup','denied by policy','not permitted by','策略阻止')):
+        return '工具受到本机策略或沙箱限制'
+    if any(t in text for t in ('commandnotfoundexception','command not found','not recognized',
+        'createprocess failed','createprocessasuserw','无法将','不是内部或外部命令')):
+        return '本机未能启动读取工具或命令不可用'
+    return ''
+
+def parse_cli(out,err,code,allow_tools,on_model,diag=None,files=None):
     answer=''
     done=False
     errors=[]
-    tool=False
+    stats=_empty_stats()
+    calls={}
+    expected=[s.replace('\r\n','\n').strip() for s in (files or {}).values()]
+    verified=set()
+    blocked=''
     for line in out.splitlines():
         try:
             e=json.loads(line)
@@ -66,32 +117,90 @@ def parse_cli(out,err,code,allow_tools,on_model):
             continue
         if not isinstance(e,dict):
             continue
-        if isinstance(e.get('model'),str):
+        if on_model and isinstance(e.get('model'),str):
             on_model(e['model'])
         ty=e.get('type')
         if ty=='turn.completed':
             done=True
+            usage=e.get('usage')
+            if isinstance(usage,dict):
+                for field in ('input_tokens','output_tokens','reasoning_tokens'):
+                    value=usage.get('reasoning_output_tokens',usage.get(field)) if field=='reasoning_tokens' else usage.get(field)
+                    if type(value) is int and value>=0:
+                        stats[field]=value
         elif ty in ('turn.failed','error'):
             errors.append(str(e.get('error') or e.get('message') or ''))
         elif ty in ('item.completed','item.started'):
-            item=e.get('item') or {}
-            if item.get('type')=='agent_message' and ty=='item.completed':
+            item=e.get('item')
+            if not isinstance(item,dict):
+                continue
+            category=item.get('type')
+            if category=='agent_message' and ty=='item.completed':
                 answer=item.get('text','')
-            if item.get('type') in ('command_execution','mcp_tool_call','web_search','file_change','collab_tool_call','tool_call'):
-                tool=True
+            elif category=='error':
+                blocked=blocked or _failure_reason(str(item.get('message','')))
+            elif category in _TOOLS:
+                ident=str(item.get('id') or f'call-{len(calls)}')
+                calls.setdefault(ident,'pending')
+                if ty!='item.completed':
+                    continue
+                status=item.get('status')
+                rc=item.get('exit_code')
+                failed=(status in ('failed','error','denied','blocked','rejected','cancelled')
+                        or (type(rc) is int and rc!=0) or bool(item.get('error')))
+                if failed:
+                    calls[ident]='failed'
+                    blocked=blocked or _failure_reason(str(item.get('aggregated_output',''))+' '+str(item.get('error','')))
+                    if status in ('denied','blocked','rejected'):
+                        blocked=blocked or '工具请求被拒绝'
+                elif status in ('completed','success','succeeded') or rc==0:
+                    calls[ident]='success'
+                    if category=='command_execution' and expected:
+                        output=str(item.get('aggregated_output') or '').replace('\r\n','\n')
+                        verified.update(i for i,value in enumerate(expected) if value and value in output)
+    if diag is not None:
+        stats['tool_calls']=len(calls)
+        stats['tool_success']=sum(state=='success' for state in calls.values())
+        stats['tool_failed']=sum(state=='failed' for state in calls.values())
+        stats['read_verified']=bool(expected and len(verified)==len(expected))
+        stats['tool_blocked']=bool(blocked and not stats['tool_success'])
+        if stats['tool_blocked']:
+            stats['reason']=blocked
+        elif not calls:
+            stats['reason']='未观察到工具调用'
+        elif stats['tool_failed'] and not stats['tool_success']:
+            stats['reason']='工具报告执行失败，无法确认文件内容'
+        elif not stats['tool_success']:
+            stats['reason']='CLI 未报告工具执行结果，可能受本机策略限制'
+        elif expected and not stats['read_verified']:
+            stats['reason']='未能从工具输出核实全部测试文件'
+        diag.update(stats)
     if code or not done or not answer:
         raise RuntimeError(classify_error(err.decode('utf8','replace')+' '.join(errors)))
-    if not allow_tools and tool:
+    if not allow_tools and calls:
         raise RuntimeError('检测到额外工具调用，此次数字样本无效。')
     return answer
 
-def ask_cli(exe,model,effort,prompt,files,cancel,on_model,bench=False):
+def ask_cli(exe,model,effort,prompt,files,cancel,on_model,bench=False,diag=None):
+    """Use the native CLI and optionally populate a redacted per-call diagnostics dict."""
+    start=time.monotonic()
+    if diag is not None:
+        diag.update(_empty_stats())
+    try:
+        return _ask_cli(exe,model,effort,prompt,files,cancel,on_model,bench,diag)
+    finally:
+        if diag is not None:
+            diag['duration']=round(time.monotonic()-start,3)
+
+def _ask_cli(exe,model,effort,prompt,files,cancel,on_model,bench,diag):
     check(cancel)
     if not exe:
         raise RuntimeError('没有找到 codex.exe，请在设置中指定本机 Codex CLI。')
-    with tempfile.TemporaryDirectory(prefix='sentinel-',ignore_cleanup_errors=True) as work:
+    workspace=(fixture_directory() if files else
+               tempfile.TemporaryDirectory(prefix='sentinel-',ignore_cleanup_errors=True))
+    with workspace as work:
         for name,content in (files or {}).items():
-            if Path(name).name!=name or name in ('','.','..'):
+            if Path(name).name!=name or name in ('','.','..') or os.path.isreserved(name):
                 raise ValueError('Invalid fixture')
             (Path(work)/name).write_text(content,encoding='utf8')
         args=[exe,'exec','--json','--ephemeral','--skip-git-repo-check','--sandbox','read-only',
@@ -127,4 +236,4 @@ def ask_cli(exe,model,effort,prompt,files,cancel,on_model,bench=False):
                 except subprocess.TimeoutExpired:
                     pass
         check(cancel)
-        return parse_cli(out,err,p.returncode,bench,on_model)
+        return parse_cli(out,err,p.returncode,bench,on_model,diag=diag,files=files)

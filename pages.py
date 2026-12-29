@@ -5,7 +5,7 @@ import sys
 import winreg
 from datetime import datetime
 from functools import partial
-from PySide6.QtCore import QUrl
+from PySide6.QtCore import QUrl,QTimer
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (QCheckBox,QLineEdit,QSpinBox,QFileDialog,QMessageBox,QPlainTextEdit,
     QFormLayout,QSizePolicy,QTabWidget,QButtonGroup)
@@ -14,6 +14,8 @@ from ledger import nowstr,KINDS,export_rows
 import engine
 import client
 import telemetry
+import benchmark
+from session_view import ContextMeter,session_title,context_stats,exact
 
 EFFORTS=['默认','none','minimal','low','medium','high','xhigh','ultra']
 def effort_box(current):
@@ -67,29 +69,59 @@ def measure(v):
     if v>=60: return f'{int(v)//60} 分 {int(v)%60} 秒'
     return f'{v:.1f} 秒'
 def live_detail(app):
-    info=app.live
     d=QDialog(app)
-    d.setWindowTitle('最近主会话 · 监测快照')
-    d.setFixedWidth(400)
-    box=arrange(QVBoxLayout,d,20,10)
-    pack(box,label(info.get('scope') or '暂停中',TEXT,16,True),
-         label('最近写入  '+(nowstr(info['last_at']) if info.get('last_at') else '暂无数据'),MUTED,12),rule())
+    d.setWindowTitle('会话监测 · 实时详情')
+    screen=app.screen().availableGeometry()
+    d.setFixedSize(min(444,screen.width()-12),min(673,screen.height()-65))
+    body=QWidget()
+    box=arrange(QVBoxLayout,body,(0,1,9,3),7)
+    title=label('',TEXT,16,True)
+    desc=label('',MUTED,12,wrap=True)
+    identity=label('',DIM,11)
+    identity.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+    meter=ContextMeter()
+    usage=label('',MUTED,12,wrap=True)
+    source=label('',DIM,11,wrap=True)
+    panel,inside=card(13,8)
+    pack(inside,meter,usage,source)
+    pack(box,title,identity,desc,panel,label('会话统计',TEXT,14,True))
+    fields={}
     for k,key in [('会话模型','model'),('推理强度','effort'),('已完成回合','turns'),('最近回合耗时','duration'),
                   ('最近回合首 Token','ttft'),('输入 Token','input_tokens'),('其中缓存命中','cache_tokens'),
                   ('输出 Token','output_tokens'),('其中推理 Token','reasoning_tokens'),('上下文压缩','compactions'),
                   ('请求失败 / 重试','failures'),('工具失败 / 可判定调用','tool_errors'),('重复失败','repeated_errors')]:
-        v=info.get(key)
-        if key in ('duration','ttft'): val=measure(v)
-        elif key in ('failures','tool_errors'):
-            val=f'{v} / {info.get("retries" if key=="failures" else "tools_checked",0)}'
-            if key=='tool_errors' and info.get('tools_checked'): val+=f"  ({v/info['tools_checked']:.0%})"
-        else: val=f'{v:,}' if isinstance(v,int) else str(v or '—')
-        text=label(val,TEXT,13,True,RIGHT)
-        clipped(text,val,200)
+        text=label('',TEXT,13,True,RIGHT)
+        fields[key]=text
         box.addLayout(row(label(k,MUTED),1,text))
-    pack(box,rule(),label('根据本机最近写入的主会话日志估算，可能和当前选中的对话不同。仅统计可识别事件，零次不代表从未发生。',DIM,12,wrap=True),
-         row(1,button('关闭',d.accept)))
+    pack(box,rule(),label('输入、输出和推理 Token 是会话累计值。日志可能有延迟，仅读到片段时，回合、压缩和失败次数可能偏少。',DIM,12,wrap=True),1)
+    pack(arrange(QVBoxLayout,d,17,8),(scroll(body),1),row(1,button('关闭',d.accept)))
+    def refresh():
+        info=app.live
+        clipped(title,session_title(info),361)
+        identity.setText('ID   '+(info.get('session_id') or '—'))
+        locked='锁定' if app.cfg['session_id'] else '自动跟随'
+        stamp=nowstr(info['last_at']) if info.get('last_at') else '暂无记录'
+        desc.setText('  ·  '.join(filter(None,[locked,info.get('project'),info.get('scope') or info.get('state')]))+'\n最近写入  '+stamp)
+        meter.refresh(info)
+        x=context_stats(info)
+        usage.setText(f"已用约 {exact(x['used'])}   /   窗口 {exact(x['limit'])} token     余量约 {exact(x['remaining'])}")
+        source.setText(info.get('context_source') or '等待上下文用量记录')
+        for key,text in fields.items():
+            v=info.get(key)
+            if v is None or not info.get('last_at'): val='—'
+            elif key in ('duration','ttft'): val=measure(v)
+            elif key in ('failures','tool_errors'):
+                val=f'{v} / {info.get("retries" if key=="failures" else "tools_checked",0)}'
+                if key=='tool_errors' and info.get('tools_checked'): val+=f"  ({v/info['tools_checked']:.0%})"
+            else: val=f'{v:,}' if isinstance(v,int) else str(v or '—')
+            clipped(text,val,200)
+    refresh()
+    timer=QTimer(d)
+    timer.timeout.connect(refresh)
+    timer.start(1500)
     d.exec()
+    timer.stop()
+    d.deleteLater()
 
 class ApiDialog(QDialog):
     def __init__(self,app):
@@ -120,6 +152,9 @@ class ApiDialog(QDialog):
         return ['finger','token'][self.kind.currentIndex()],target,api
 
 def detail(app,r):
+    if r.get('version')==benchmark.VERSION and r.get('kind') in ('bench','tools') and not r.get('error'):
+        from views_v2 import show_report
+        return show_report(app,r)
     d=QDialog(app)
     d.setWindowTitle('检测报告')
     d.setFixedWidth(440)
@@ -133,7 +168,7 @@ def detail(app,r):
         box.addWidget(label(r['error'],RED,13,wrap=True))
     elif r['kind']=='bench':
         base=r.get('base')
-        pack(box,row(label(f"{r['score']} / 100",VIOLET,21,True),1,
+        pack(box,label('旧版评测，仅保留历史，不参与 2.0 基线。',AMBER,12),row(label(f"{r['score']} / 100",VIOLET,21,True),1,
                      label(f"基线 {base:g}   {r['delta']:+g} 分" if base is not None else '积累 3 轮后可比较',MUTED,12)))
         for line in r['details']:
             pack(box,row(label(line['name']),1,label(line['note'],MUTED,12),label(str(line['score']),VIOLET,14,True)))
@@ -206,13 +241,14 @@ class History(QWidget):
         hours=[24,168,720][self.period.currentIndex()]
         since=time.time()-hours*3600
         self.filtered=items=[r for r in self.app.db.rows if r['ts']>=since and (self.filter.currentIndex()==0 or self.key(r)==self.filter.currentText())]
-        graph=[r for r in items if r['kind'] in ('finger','bench') and not r.get('error')]
+        graph=[r for r in items if not r.get('error') and (r['kind']=='finger' or
+               (r['kind']=='bench' and r['version']==benchmark.VERSION and not r.get('pair') and r.get('valid_dims')==8))]
         self.chart.load(graph,hours)
         tests=[r for r in graph if r['kind']=='finger' and r.get('known') and r.get('reliable')]
         scores=[r['score'] for r in graph if r['kind']=='bench']
         self.total.setText('可判定指纹匹配   '+(f"{sum(int(r['agrees']) for r in tests)} / {len(tests)}" if tests else '—')+
             '     ·     能力均分   '+(f'{sum(scores)/len(scores):.1f}' if scores else '—')+f"     ·     告警   {sum(r['status'] in WARN for r in items)}")
-        self.hint.setText('选择顶部配置可单独比较不同模型和推理强度。点击记录查看判分与候选详情。' if items else '运行指纹或能力检测后，这里会显示每一轮的结果。')
+        self.hint.setText('曲线仅含指纹与完整的 2.0 常规测试。点击记录查看各级得分和工具诊断。' if items else '运行指纹或能力检测后，这里会显示每一轮的结果。')
         self.more.setVisible(len(items)>self.count)
         self.export.setEnabled(bool(items))
         wipe(self.items)
@@ -223,6 +259,7 @@ class History(QWidget):
             stat=r['status']
             val=r.get('prediction') or r.get('tokenizer') or ''
             if 'score' in r: val=f"{r['score']} 分"
+            if r['kind']=='bench': val+='  ·  '+r.get('profile','旧版')
             if r.get('probability') is not None: val+='  '+percent(r['probability'])
             line=label('',MUTED,11)
             clipped(line,nowstr(r['ts'])[5:16]+'  ·  '+r['source']+'  ·  '+KINDS[r['kind']]+'    '+val,343)
@@ -243,15 +280,15 @@ RUN_KEY=r"Software\Microsoft\Windows\CurrentVersion\Run"
 def autostart():
     try:
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER,RUN_KEY) as k:
-            return winreg.QueryValueEx(k,'CodexSentinel')[0]
+            return winreg.QueryValueEx(k,'CodexSentinel2')[0]
     except OSError: return ''
 def set_start(value):
     if not getattr(sys,'frozen',False): return
     existing=autostart()
     if bool(existing)==value and (not value or sys.executable in existing): return
     with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER,RUN_KEY,0,winreg.KEY_SET_VALUE) as k:
-        if value: winreg.SetValueEx(k,'CodexSentinel',0,winreg.REG_SZ,f'"{sys.executable}" --tray')
-        elif existing: winreg.DeleteValue(k,'CodexSentinel')
+        if value: winreg.SetValueEx(k,'CodexSentinel2',0,winreg.REG_SZ,f'"{sys.executable}" --tray')
+        elif existing: winreg.DeleteValue(k,'CodexSentinel2')
 
 class Settings(QWidget):
     def __init__(self,app):
@@ -271,7 +308,22 @@ class Settings(QWidget):
         pack(v,row(label('检测配置',TEXT,15,True),1,button('自定义 API',app.api,'link',27)),
             field('目标模型',self.model),field('推理强度',self.effort),field('指纹轮数',self.rounds),
             row(self.cli,button('浏览',self.browse)),self.cliLabel,
-            label('默认使用本机 CLI 配置和现有登录。指纹每轮取样 3 次，能力测试也会启动 3 次会话。',DIM,12,wrap=True))
+            label('默认使用本机 CLI 的配置与登录。指纹每轮取样 3 次，工具诊断单独启动 1 次会话。',DIM,12,wrap=True))
+        self.level=combo(['自适应 · L3 起步','L1 · 入门','L2 · 基础','L3 · 进阶','L4 · 困难','L5 · 挑战'])
+        self.level.setCurrentIndex(s['level'])
+        self.context_level=combo([f'约 {n}K token' for n in benchmark.CONTEXT])
+        self.context_level.setCurrentIndex(s['context_level']-1)
+        tests,v=card()
+        self.cost=label('',AMBER,12,wrap=True)
+        def show_cost():
+            c=self.context_level.currentIndex()+1
+            n='6 至 10' if self.level.currentIndex()==0 else '6'
+            self.cost.setText(f"每轮 {n} 次 CLI 会话。"+('长文本消耗较大，请先确认可用窗口和余量。' if c>=3 else '长文本仅为估算，额外输入与推理另计。'))
+        self.level.currentIndexChanged.connect(show_cost)
+        self.context_level.currentIndexChanged.connect(show_cost)
+        show_cost()
+        pack(v,label('能力评测  2.0',TEXT,15,True),field('试题难度',self.level),field('长文本目标',self.context_level),
+             self.cost,label('自适应分别调整推理与编程难度。达到 85 分升一级，55 分及以下降一级，最多追加两级。切换难度或长文本长度会使用独立基线。',MUTED,12,wrap=True))
         b,v=card()
         self.mode=combo(['节省模式','智能提醒','定时指纹','定时深度'])
         self.mode.setCurrentText(s['mode'])
@@ -288,7 +340,7 @@ class Settings(QWidget):
         self.watch=checkbox('只读会话监测',s['watch'])
         pack(v,label('自动监测与额度',TEXT,15,True),field('检测方式',self.mode),self.modehint,
             field('定时间隔',self.interval),field('每日轮数上限',self.limit),
-            label('每天零点重置。每次指纹、能力或分词器检测各计 1 轮。失败和中途取消也占用当轮。',DIM,12,wrap=True),
+            label('每天零点重置。强度对照占 2 轮，其余每项 1 轮，失败或取消也计入当轮。',DIM,12,wrap=True),
             row(self.quiet,1,self.start,label('时 至',MUTED),self.end,label('时',MUTED)),
             label('免打扰期间暂停计划任务与弹窗。起止相同表示全天。',DIM,12,wrap=True),row(self.notify,1,self.watch))
         c,v=card()
@@ -307,13 +359,13 @@ class Settings(QWidget):
              row(button('离线自检',lambda:app.maintenance('check')),button('检查更新',lambda:app.maintenance('update')),
                  1,button('判读说明',lambda:QDesktopServices.openUrl(QUrl('https://lm.ikale.io/docs/results/')),'link',30)),
              label('离线自检只使用公开样本，不计入历史。检查更新会联系 Dubias 数据源，下载并在本机验证新版参考库。',DIM,12,wrap=True))
-        pack(form,a,b,c,e,1)
+        pack(form,a,tests,b,c,e,1)
         self.sync()
     def mode_changed(self):
         i=self.mode.currentIndex()
         self.interval.setEnabled(i>=2)
         self.modehint.setText(['仅手动检测。被动监测不启动模型请求。','发现连续失败或重试时提醒你复测，不自动使用额度。',
-            '程序运行时按间隔自动执行所选轮数的指纹检测。','程序运行时按间隔自动执行指纹检测，再进行一轮六项能力测试。'][i])
+            '程序运行时按间隔自动执行所选轮数的指纹检测。','程序运行时按间隔自动执行指纹检测，再进行一轮八项能力测试。'][i])
     def sync(self):
         path=client.find_cli(self.cfg['cli'])
         self.cliLabel.setText('已找到 Codex CLI  ·  '+self.app.target()['model'] if path else '未找到 CLI，请指定 codex.exe。')
@@ -351,10 +403,12 @@ class Settings(QWidget):
         if self.mode.currentIndex()>=2:
             total=n+int(mode=='定时深度')
             if total>self.limit.value(): return note(app,'轮数超出上限','请调高每日上限，或减少指纹轮数。')
-            if not note(app,'启用定时取样',f'在程序运行期间，每隔 {self.interval.currentText()} 将自动启动 {total*3} 次 Codex 测试会话，使用你的额度。首次执行在一个间隔后。',True): return
+            calls=3*n+((6 if self.level.currentIndex() else 10) if mode=='定时深度' else 0)
+            extra=(' 每轮还包含约 '+str(benchmark.CONTEXT[self.context_level.currentIndex()])+'K token 的长文本题。' if mode=='定时深度' else '')
+            if not note(app,'启用定时取样',f'在程序运行期间，每隔 {self.interval.currentText()} 将自动启动最多 {calls} 次 Codex 测试会话，使用你的额度。首次执行在一个间隔后。'+extra,True): return
         try: set_start(self.boot.isChecked())
         except OSError: return note(app,'无法更改开机启动','请检查系统权限。')
-        self.cfg.update(model=model,effort=effort(self.effort),rounds=n,cli=cli,mode=mode,
+        self.cfg.update(model=model,effort=effort(self.effort),rounds=n,cli=cli,mode=mode,level=self.level.currentIndex(),context_level=self.context_level.currentIndex()+1,
             interval=[30,60,180,360,720,1440][self.interval.currentIndex()],limit=self.limit.value(),
             quiet=self.quiet.isChecked(),start_hour=self.start.value(),end_hour=self.end.value(),notify=self.notify.isChecked(),
             watch=self.watch.isChecked(),close_tray=self.tray.isChecked(),opacity=self.opacity.value(),samples=self.samples.isChecked())

@@ -1,6 +1,7 @@
 """Read-only, incremental Codex session metrics. No transcript data leaves this module."""
 from datetime import datetime, timezone
 import json
+import ntpath
 import os
 from pathlib import Path
 import re
@@ -44,6 +45,8 @@ _MAX_LINE = 1024 * 1024
 
 def _blank():
     return dict(model="", effort="", duration=None, ttft=None, last_at=None,
+                session_id="", project="", label="", context_used=None, context_limit=None,
+                context_source="等待最近一次请求的用量记录",
                 active=False, state="未发现主会话", scope="本机主会话",
                 compactions=0, turns=0, failures=0, retries=0,
                 **dict.fromkeys(_TOOL_COUNTS, 0), **dict.fromkeys(_USAGE))
@@ -81,7 +84,23 @@ def _row(line):
     return value.get("type"), _dict(value.get("payload")), value.get("timestamp")
 
 
-def _is_main(path):
+def _id(value):
+    return value if isinstance(value, str) and re.fullmatch(r"[\w.-]{1,200}", value) else ""
+
+
+def _project(value):
+    if isinstance(value, str) and ntpath.isabs(value):
+        return ntpath.basename(value.rstrip(r"\/"))[:100]
+    return ""
+
+
+def _title(value):
+    if not isinstance(value, str):
+        return ""
+    return " ".join(value.split())[:120]
+
+
+def _owner(path):
     # A fork can contain multiple session_meta records. Only the first identifies the owner.
     with open(path, "rb") as stream:
         for _ in range(6):
@@ -95,9 +114,11 @@ def _is_main(path):
                 for source in (p.get("source"), p.get("thread_source")):
                     if source == "subagent" or "subagent" in _dict(source):
                         return False
-                return True
+                return (_id(p.get("id")) or _id(p.get("session_id")) or Path(path).stem,
+                        _project(p.get("cwd")), _label(p.get("model")),
+                        _title(p.get("thread_name") or p.get("title")))
             if kind in ("turn_context", "event_msg", "token_usage_record", "response_item"):
-                return True
+                return Path(path).stem, "", "", ""
     return None
 
 
@@ -137,8 +158,22 @@ class Monitor:
     def __init__(self, sessions=None):
         self.root = Path(sessions) if sessions is not None else _home() / "sessions"
         self._owners = {}
+        self._summaries = {}
+        self._titles = {}
+        self._index_stamp = None
+        self._selected = ""
         self._scan = None
         self._reset(None)
+
+    def select(self, session_id=""):
+        """Lock to a main session ID. Never interpret input as a filesystem path."""
+        chosen = (_id(session_id) or "?") if session_id else ""
+        if chosen != self._selected:
+            self._selected = chosen
+            if self._scan is not None:
+                self._scan.close()
+                self._scan = None
+            self._reset(None)
 
     def _reset(self, path):
         self.path = path
@@ -150,8 +185,13 @@ class Monitor:
         self._fallback = dict.fromkeys(_TOOL_COUNTS, 0)
         self._pending = {}
         self._compaction_marker = None
+        self._stale_usage = None
+        self._turn_limit = False
+        if path in self._owners and self._owners[path][2]:
+            sid, project, model, label = self._owners[path][2]
+            self.data.update(session_id=sid, project=project, model=model, label=label)
 
-    def _discover(self):
+    def _records(self):
         # mtime, not creation day, determines which session resumed most recently.
         # Yield regularly so even very large archives cannot monopolise a UI timer.
         queue = [(self.root, 0)]
@@ -175,23 +215,130 @@ class Monitor:
             except OSError:
                 continue
         records.sort(reverse=True)
-        if len(self._owners) > 512:
-            self._owners.clear()
-        for stamp, path, size in records:
-            cached = self._owners.get(path)
-            if not cached or size < cached[0] or (size == cached[0] and stamp != cached[1]):
-                try:
-                    main = _is_main(path)
-                except OSError:
-                    main = None
-            else:
-                main = cached[2]
-            if main is not None:
-                self._owners[path] = size, stamp, main
-            if main:
+        if len(self._owners) > 4096:
+            self._owners = {k: self._owners[k] for _, k, _ in records[:1024] if k in self._owners}
+        yield from records
+
+    def _owner(self, stamp, path, size):
+        cached = self._owners.get(path)
+        if not cached or size < cached[0] or (size == cached[0] and stamp != cached[1]):
+            try:
+                main = _owner(path)
+            except OSError:
+                main = None
+        else:
+            main = cached[2]
+        if main is not None:
+            self._owners[path] = size, stamp, main
+        return main
+
+    def _discover(self):
+        for record in self._records():
+            if record is None:
+                yield
+                continue
+            stamp, path, size = record
+            if self._selected and re.search(r"-[0-9a-fA-F-]{36}\.jsonl$", path) and not (
+                    path.endswith(self._selected + ".jsonl")):
+                continue
+            main = self._owner(stamp, path, size)
+            if main and (not self._selected or main[0] == self._selected):
                 return path
             yield
         return None
+
+    def _index(self):
+        path = self.root.parent / "session_index.jsonl"
+        try:
+            st = path.stat()
+            key = st.st_mtime_ns, st.st_size
+            if self._index_stamp == key:
+                return
+            titles = {}
+            with open(path, "rb") as f:
+                f.seek(max(0, st.st_size - _MAX_LINE))
+                for line in f:
+                    try:
+                        item = _dict(json.loads(line))
+                    except (ValueError, RecursionError):
+                        continue
+                    sid = _id(item.get("id") or item.get("thread_id"))
+                    if sid:
+                        titles[sid] = _title(item.get("thread_name"))
+            self._titles = titles
+            self._index_stamp = key
+        except OSError:
+            self._titles.clear()
+            self._index_stamp = None
+
+    def sessions(self, limit=60):
+        """List main-session metadata, newest first. Cache lightweight per-log summaries."""
+        result = []
+        if limit <= 0:
+            return result
+        self._index()
+        if len(self._summaries) > 512:
+            self._summaries.clear()
+        seen = set()
+        for record in self._records():
+            if record is None:
+                continue
+            stamp, path, size = record
+            main = self._owner(stamp, path, size)
+            if not main or main[0] in seen:
+                continue
+            sid, project, model, label = main
+            cached = self._summaries.get(path)
+            if not cached or cached[:2] != (stamp, size):
+                probe = Monitor(self.root)
+                probe.data["model"] = model
+                try:
+                    with open(path, "rb") as f:
+                        if size > 131072:
+                            f.seek(size - 131072)
+                            f.readline(131072)
+                        for line in f.read(131072).splitlines(keepends=True):
+                            if line.endswith(b"\n") and any(x in line[:220] for x in (
+                                b'"turn_context"', b'"token_usage_record"', b'"token_count"',
+                                b'"compacted"', b'"context_compacted"', b'"task_started"', b'"turn_started"')):
+                                probe._ingest(line)
+                except OSError:
+                    continue
+                info = probe.data
+                self._summaries[path] = stamp, size, {
+                    "id": sid, "project": project or info["project"], "model": info["model"],
+                    "last_at": stamp / 1e9, "context_used": info["context_used"],
+                    "context_limit": info["context_limit"]}
+            item = dict(self._summaries[path][2], label=self._titles.get(sid) or label)
+            result.append(item)
+            seen.add(sid)
+            if len(result) >= limit:
+                break
+        return result
+
+    def _context(self, usage, limit=None, *, current=False):
+        """Estimate the last request's footprint. Never substitute cumulative thread usage."""
+        d = self.data
+        if type(limit) is int and 0 < limit < 10**12:
+            if d["context_limit"] and d["context_limit"] != limit:
+                d["context_used"] = None
+                d["context_source"] = "窗口已调整，等待新用量"
+            d["context_limit"] = limit
+        usage = _dict(usage)
+        n = usage.get("total_tokens")
+        if n is None:
+            a, b = usage.get("input_tokens"), usage.get("output_tokens")
+            if type(a) is int and type(b) is int and min(a,b) >= 0:
+                n = a + b
+        if type(n) is not int or not 0 < n < 10**12:
+            return
+        if not current and n == self._stale_usage:
+            return
+        self._stale_usage = None
+        d["context_used"] = n
+        d["context_source"] = ("按最近一次请求用量估算 · usage" if current
+                               else "按最近一次上下文用量估算 · last_token_usage")
+
 
     def _usage(self, usage):
         for key, field in _USAGE.items():
@@ -227,11 +374,21 @@ class Monitor:
             d["last_at"] = t
         event = p.get("type")
         if kind == "turn_context":
-            d["model"] = _label(p.get("model")) or d["model"]
+            model = _label(p.get("model"))
+            if model and d["model"] and model != d["model"]:
+                if not self._turn_limit:
+                    d["context_limit"] = None
+                d["context_used"] = None
+                d["context_source"] = "模型已变更，等待新用量"
+            self._turn_limit = False
+            d["model"] = model or d["model"]
+            d["project"] = d["project"] or _project(p.get("cwd"))
+            self._context({}, p.get("model_context_window"))
             d["effort"] = _label(p.get("effort")) or _label(p.get("reasoning_effort"))
         elif kind == "token_usage_record":
             d["model"] = _label(p.get("model")) or d["model"]
             self._usage(p.get("thread_token_usage"))
+            self._context(p.get("usage"), p.get("model_context_window"), current=True)
         elif kind == "compacted" or (kind == "event_msg" and event == "context_compacted"):
             # Some versions emit both the persisted compaction and its UI event.
             mark = self._compaction_marker
@@ -240,10 +397,17 @@ class Monitor:
             else:
                 d["compactions"] += 1
                 self._compaction_marker = (kind, t) if t is not None else None
+                self._stale_usage = d["context_used"]
+                d["context_used"] = None
+                d["context_source"] = "已压缩，等待新用量"
         elif kind == "event_msg":
             if event == "token_count":
-                self._usage(_dict(p.get("info")).get("total_token_usage"))
+                info = _dict(p.get("info"))
+                self._usage(info.get("total_token_usage"))
+                self._context(info.get("last_token_usage"), info.get("model_context_window"))
             elif event in ("task_started", "turn_started"):
+                self._turn_limit = type(p.get("model_context_window")) is int
+                self._context({}, p.get("model_context_window"))
                 self._start = _seconds(p.get("started_at")) or t
                 self._running = True
                 self._pending.clear()
@@ -336,18 +500,24 @@ class Monitor:
                 self._reset(done.value)
         if not self.path:
             result = _blank()
+            if self._selected:
+                result.update(session_id=self._selected, state="所选会话不可用", scope="已锁定会话")
             if self._scan is not None:
                 result["state"] = "正在定位主会话"
             return result
         try:
             self._read(time.monotonic() + 0.025)
         except OSError:
-            return dict(_blank(), state="会话暂不可读")
+            return dict(_blank(), state="会话暂不可读", session_id=self._selected)
         result = self.data.copy()
+        self._index()
+        result["label"] = self._titles.get(result["session_id"]) or result["label"]
         result["last_at"] = result["last_at"] or self._stamp / 1e9
         result["active"] = self._running and -30 <= time.time() - result["last_at"] < 900
-        result["state"] = "回合进行中" if result["active"] else "最近主会话"
+        result["state"] = "回合进行中" if result["active"] else ("所选主会话" if self._selected else "最近主会话")
         if self._offset < self._size:
             result["state"] = "会话同步中"
         result["scope"] = "主会话片段 · Token 为累计值" if self._partial else "最近主会话累计"
+        if self._selected:
+            result["scope"] = result["scope"].replace("最近主会话", "所选主会话")
         return result

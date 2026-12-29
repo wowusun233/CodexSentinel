@@ -74,7 +74,7 @@ def color(status):
         return RED
     if status in CHECK or status=='轻微波动':
         return AMBER
-    if status in ('指纹匹配','基线内','分词器匹配','运行中'):
+    if status in ('指纹匹配','基线内','分词器匹配','运行中','工具正常'):
         return MINT
     return MUTED
 
@@ -333,7 +333,7 @@ class Trend(QWidget):
                 if val is None: continue
                 point=QPointF(30+(w-5)*min(1,max(0,(r['ts']-start)/(end-start))),94-84*(val/100 if kind=='bench' else val))
                 p.setPen(stroke(tone,1.7))
-                group=tuple(r.get(k) for k in ('model','effort','source','provider','version'))
+                group=tuple(r.get(k) for k in ('model','effort','source','provider','version','profile','path_mode'))
                 if group in previous: p.drawLine(previous[group],point)
                 p.setBrush(QColor(tone));p.drawEllipse(point,2.1,2.1)
                 previous[group]=point

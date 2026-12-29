@@ -143,6 +143,81 @@ class MonitorTests(unittest.TestCase):
             cfg.write_text('invalid data')
             self.assertEqual(telemetry.defaults(), {'model': '', 'effort': ''})
 
+    def test_selection_across_instances(self):
+        folder = self.main.parent
+        self.main = folder / "sessions" / "rollout-main.jsonl"
+        self.main.parent.mkdir()
+        sid = "12345678-1234-4321-8888-1234567890ab"
+        self.write("session_meta", id=sid, cwd=r"C:\private\TestFolder", source="cli")
+        self.write("turn_context", model="gpt-test")
+        self.event("token_count", info={"model_context_window":1000,
+                                        "last_token_usage":{"total_tokens":160}})
+        self.write("response_item", type="message", content="private words")
+        old = self.main.parent / "side.jsonl"
+        self.write("session_meta", path=old, id="side", cwd="/private/side")
+        self.write("turn_context", path=old, model="alt")
+        os.utime(old, (self.at+5, self.at+5))
+        child = self.main.parent / "sub.jsonl"
+        self.write("session_meta", path=child, id="sub", parent_thread_id=sid)
+        index = folder / "session_index.jsonl"
+        index.write_text(json.dumps(dict(id=sid, thread_name="Main title")) + "\n")
+        selector = telemetry.Monitor(self.main.parent)
+        self.assertEqual(selector.sessions(0), [])
+        self.assertEqual([x["id"] for x in selector.sessions(1)], ["side"])
+        items = selector.sessions()
+        self.assertEqual(len(items), 2)
+        self.assertNotIn("private", repr(items))
+        self.assertEqual(items[1]["label"], "Main title")
+        self.assertEqual(items[1]["project"], "TestFolder")
+        self.assertEqual(items[1]["context_used"], 160)
+        self.mon = telemetry.Monitor(self.main.parent)
+        self.mon.select(items[1]["id"])
+        data = self.poll()
+        self.assertEqual(data["session_id"], sid)
+        self.assertEqual(data["label"], "Main title")
+        self.assertEqual(data["project"], "TestFolder")
+        self.assertEqual(data["model"], "gpt-test")
+        self.main.unlink()
+        missing = self.poll()
+        self.assertIn("不可用", missing["state"])
+        self.assertIsNone(missing["context_used"])
+        self.assertEqual(missing["session_id"], sid)
+        self.mon.select()
+        self.assertEqual(self.poll()["model"], "alt")
+        self.mon.select("../private/data.jsonl")
+        self.assertIn("不可用", self.poll()["state"])
+        self.assertNotIn("private", repr(self.poll()))
+
+    def test_context_estimate_and_compaction(self):
+        self.event("task_started", model_context_window=258400)
+        self.write("token_usage_record", usage={"total_tokens":94838},
+                   thread_token_usage={"total_tokens":1234567})
+        self.assertEqual(self.poll()["context_used"],94838)
+        info = {"model_context_window":258400, "last_token_usage":{"total_tokens":94748},
+                "total_token_usage":{"total_tokens":1234567}}
+        self.event("token_count", info=info)
+        estimate = self.poll()
+        self.assertEqual(estimate["context_used"], 94748)
+        self.assertEqual(estimate["context_limit"], 258400)
+        self.assertIn("last_token_usage", estimate["context_source"])
+        self.write("compacted")
+        self.event("context_compacted")
+        self.event("token_count", info=info)
+        self.assertEqual(self.poll()["compactions"],1)
+        self.assertIsNone(self.poll()["context_used"])
+        self.event("token_count", info={"last_token_usage":{"input_tokens":780,"output_tokens":50}})
+        self.assertEqual(self.poll()["context_used"],830)
+        self.event("task_started", model_context_window=300000)
+        self.assertIsNone(self.poll()["context_used"])
+        self.assertEqual(self.poll()["context_limit"],300000)
+
+    def test_no_context_from_cumulative_counts(self):
+        self.write("token_usage_record", thread_token_usage={"total_tokens":123456})
+        self.event("token_count", info={"total_token_usage":{"total_tokens":123456}})
+        self.assertIsNone(self.poll()["context_used"])
+        self.assertIsNone(self.poll()["context_limit"])
+        self.assertEqual(self.poll()["session_id"], self.main.stem)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -10,10 +10,11 @@ import time
 
 DEFAULT = dict(model='', effort='', cli='', mode='智能提醒', interval=180, rounds=1,
                limit=12, quiet=False, start_hour=23, end_hour=8, notify=True, paused=False,
-               pin=False, opacity=100, watch=True, samples=True, close_tray=True)
-KINDS = {'finger':'指纹', 'bench':'能力', 'token':'分词器', 'review':'重算'}
-WARN = ('指纹持续不符', '能力持续下降', '分词器不符')
-CHECK = ('建议复测','能力波动','候选交替','版本相近')
+               pin=False, opacity=100, watch=True, samples=True, close_tray=True,
+               level=0, context_level=2, session_id='')
+KINDS = {'finger':'指纹', 'bench':'能力', 'token':'分词器', 'review':'重算','tools':'工具诊断'}
+WARN = ('指纹持续不符', '能力持续下降', '单项持续下降','分词器不符')
+CHECK = ('建议复测','能力波动','单项波动','工具待核验','工具回答有误','候选交替','版本相近')
 def nowstr(ts):
     return datetime.fromtimestamp(ts).strftime('%Y-%m-%d %H:%M:%S')
 
@@ -22,7 +23,44 @@ def quiet(settings, hour):
     return settings['quiet'] and ((a <= hour < b) if a < b else (hour >= a or hour < b))
 
 def comparable(a, b):
-    return all(a.get(k) == b.get(k) for k in ('model','effort','source','version','kind','provider'))
+    return all(a.get(k) == b.get(k) for k in ('model','effort','source','version','kind','provider','profile','path_mode','pair'))
+
+def _band(values,lo,hi):
+    center=statistics.median(values)
+    mad=statistics.median(abs(v-center) for v in values)
+    return center, max(lo,min(hi,round(3*1.4826*mad)))
+
+def assess_v2(item,same):
+    # Keep paired calibration and incomplete runs out of ordinary baselines.
+    if item.get('pair'):
+        return '强度对照'
+    if any(d['score'] is None for d in item['details']):
+        return '工具待核验'
+    good=[r for r in same if r['status']!='工具待核验']
+    ref=[r for r in good if not r.get('signals')][:7]
+    item['baseline_n']=len(ref)
+    if len(ref)<3:
+        return '积累基线'
+    base,cut=_band([r['score'] for r in ref],8,16)
+    item.update(base=base,delta=round(item['score']-base,1),threshold=cut)
+    signals=['综合'] if item['delta']<=-cut else []
+    for dim in item['details']:
+        values=[v['score'] for r in ref for v in r['details'] if v['name']==dim['name'] and v['score'] is not None]
+        if len(values)<3: continue
+        avg,limit=_band(values,18,35)
+        dim.update(base=avg,delta=round(dim['score']-avg,1),threshold=limit)
+        if dim['delta']<=-limit: signals.append(dim['name'])
+    item['signals']=signals
+    prior=good[0].get('signals') or []
+    item['confirmed']=[s for s in signals if s in prior]
+    if len([s for s in signals if s!='综合'])==1:
+        if any(s!='综合' for s in item['confirmed']): return '单项持续下降'
+        if not item['confirmed']: return '单项波动'
+    if '综合' in item['confirmed']: return '能力持续下降'
+    if item['confirmed']: return '单项持续下降'
+    if '综合' in signals: return '能力波动'
+    if signals: return '单项波动'
+    return '基线内' if item['delta']>=0 else '轻微波动'
 
 def assess(item, history):
     """Newest first, only independent tests. Rescoring never counts as a repeat."""
@@ -32,7 +70,12 @@ def assess(item, history):
         return '检测失败'
     if kind == 'token':
         return {None:'无法判断', True:'分词器匹配', False:'分词器不符'}[item['match']]
+    if kind == 'tools':
+        score=item['details'][0]['score']
+        return '工具待核验' if score is None else ('工具正常' if score==100 else '工具回答有误')
     if kind == 'bench':
+        if item.get('version')=='2.0':
+            return assess_v2(item,same)
         # Freeze the baseline during two successive low runs.
         scores = [r['score'] for r in same[:5]]
         if len(scores)<3:
@@ -66,7 +109,28 @@ class Ledger:
     def __init__(self, folder):
         self.folder=Path(folder)
         self.folder.mkdir(parents=True, exist_ok=True)
-        self.db=sqlite3.connect(self.folder/'sentinel.db', timeout=3)
+        # v1 may still be running. Take a read-only SQLite snapshot once.
+        legacy=self.folder/'sentinel.db'
+        path=self.folder/'sentinel-v2.db'
+        first=not path.exists() and legacy.is_file()
+        if first:
+            import uuid
+            pending=path.with_suffix('.'+uuid.uuid4().hex+'.tmp')
+            src=sqlite3.connect(legacy.resolve().as_uri()+'?mode=ro',uri=True,timeout=3)
+            dest=sqlite3.connect(pending)
+            try:
+                src.backup(dest)
+                with dest:
+                    config=dest.execute('SELECT value FROM config WHERE id=1').fetchone()
+                    if config:
+                        old=json.loads(config[0])
+                        old.update(mode='智能提醒')
+                        dest.execute('UPDATE config SET value=? WHERE id=1',(json.dumps(old),))
+            finally:
+                src.close()
+                dest.close()
+            pending.replace(path)
+        self.db=sqlite3.connect(path, timeout=3)
         self.db.executescript("""
         CREATE TABLE IF NOT EXISTS config(id INTEGER PRIMARY KEY, value TEXT);
         CREATE TABLE IF NOT EXISTS history(id INTEGER PRIMARY KEY, data TEXT, samples TEXT);
@@ -116,7 +180,8 @@ class Ledger:
 
 def export_rows(rows, path):
     fields=['time','kind','model','effort','source','reported','version','status','prediction',
-            'probability','score','base','delta','tokenizer','seconds','note','error']
+            'probability','score','base','delta','profile','path_mode','baseline_n','threshold','signals','confirmed',
+            'pair','actual_calls','input_tokens','output_tokens','reasoning_tokens','tokenizer','seconds','note','error']
     if str(path).lower().endswith('.csv'):
         with open(path,'w',encoding='utf-8-sig',newline='') as f:
             writer=csv.writer(f)

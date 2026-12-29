@@ -8,6 +8,8 @@ import json
 import os
 from pathlib import Path
 import shutil
+import secrets
+import re
 import subprocess
 import sys
 import tempfile
@@ -37,11 +39,40 @@ def _stream(text, index):
         ("response.output_item.done", dict(**out, item=message)),
         ("response.completed", dict(response=finished)),
     ]
+    return _sse(events)
+
+
+def _sse(events):
     return b"".join(
         ("event: " + kind + "\ndata: " +
          json.dumps(dict(type=kind, sequence_number=i, **fields), ensure_ascii=False)
          + "\n\n").encode()
         for i, (kind, fields) in enumerate(events))
+
+
+def _read_ticket(req,index,cmd=None):
+    tools={x.get("name"):x for x in req.get("tools",[])}
+    if not any(k in tools for k in ('shell_command','exec_command')):
+        raise RuntimeError('Test CLI does not advertise PowerShell tools.')
+    cmd=cmd or "Get-Content -LiteralPath .\\ticket-1.txt, .\\ticket-2.txt"
+    name="shell_command" if "shell_command" in tools else "exec_command"
+    args={"command":cmd} if name=="shell_command" else {"cmd":cmd}
+    item=dict(id="fc_1",type="function_call",status="in_progress",name=name,
+              arguments="",call_id="call_1")
+    response=dict(id=f"resp_{index}",object="response",created_at=int(time.time()),
+                  status="in_progress",model="gpt-5.4",output=[])
+    end=dict(item,arguments=json.dumps(args),status="completed")
+    return _sse([
+        ("response.created",dict(response=response)),
+        ("response.output_item.added",dict(output_index=0,item=item)),
+        ("response.function_call_arguments.delta",dict(item_id=item["id"],output_index=0,
+            delta=end["arguments"])),
+        ("response.function_call_arguments.done",dict(item_id=item["id"],output_index=0,
+            arguments=end["arguments"])),
+        ("response.output_item.done",dict(output_index=0,item=end)),
+        ("response.completed",dict(response=dict(response,output=[end],status="completed",
+            usage=dict(input_tokens=14,output_tokens=8,total_tokens=22)))),
+    ])
 
 
 class FakeResponses(BaseHTTPRequestHandler):
@@ -62,7 +93,15 @@ class FakeResponses(BaseHTTPRequestHandler):
         if index >= len(self.server.replies):
             return self.send_error(409)
         self.server.seen.append((req["model"], (req.get("reasoning") or {}).get("effort")))
-        body = _stream(self.server.replies[index], index)
+        reply = self.server.replies[index]
+        if reply == "read-ticket":
+            body = _read_ticket(req,index)
+        elif reply == "echo-ticket":
+            raw = [e["output"] for e in req["input"] if e.get("type")=="function_call_output"]
+            proof = re.findall("proof=([0-9a-f]{16})",json.dumps(raw))
+            body = _stream(json.dumps(proof),index)
+        else:
+            body = _stream(reply, index)
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.send_header("Content-Length", str(len(body)))
@@ -103,6 +142,8 @@ model_provider = "sentinelmock"
 cli_auth_credentials_store = "file"
 check_for_update_on_startup = false
 chatgpt_base_url = "{base}"
+[windows]
+sandbox = "unelevated"
 [model_providers.sentinelmock]
 name = "Sentinel Offline"
 base_url = "{base}/v1"
@@ -144,6 +185,21 @@ trace_exporter = "none"
                 raise AssertionError("Dubias failed to score fixtures")
             print("PASS engine.run finger, valid samples:", result["valid"],
                   "local requests:", len(server.seen), "prediction:", result["prediction"])
+            proof=[secrets.token_hex(8),secrets.token_hex(8)]
+            files={f"ticket-{n}.txt":f"proof={t}\n" for n,t in enumerate(proof,1)}
+            server.replies.extend(["read-ticket","echo-ticket"])
+            diag={}
+            answer=client.ask_cli(exe,"gpt-5.4","low","Read the two test ticket files.",
+                         files,cancel,models.append,bench=True,diag=diag)
+            if json.loads(answer)!=proof:
+                raise AssertionError(f"Codex could not read both generated tickets: {diag.get('reason')}")
+            if (diag['tool_calls'],diag['tool_success'],diag['tool_failed'],diag['read_verified'])!=(1,1,0,True):
+                raise AssertionError('Incorrect CLI diagnostics')
+            if any(value in str(diag) for value in proof):
+                raise AssertionError("Private fixture values must not be logged")
+            if server.rejected or len(server.seen)!=6:
+                raise AssertionError('Unexpected authorization or request count')
+            print("PASS CLI read both temp tickets via a real read-only tool.",diag)
         finally:
             timer.cancel()
             server.shutdown()
@@ -164,7 +220,9 @@ def _launch():
             "HOME": temp, "USERPROFILE": temp, "HOMEDRIVE": work.drive,
             "HOMEPATH": temp[len(work.drive):], "CODEX_HOME": str(work / "codex"),
             "LOCALAPPDATA": str(work / "local"), "APPDATA": str(work / "roaming"),
-            "TMP": str(work / "tmp"), "TEMP": str(work / "tmp"),
+            # Keep the profile isolated. Test workspaces need the same *parent*
+            # ACL as a real interactive app, not TemporaryDirectory's private ACL.
+            "TMP": tempfile.gettempdir(), "TEMP": tempfile.gettempdir(),
         }
         proc = subprocess.run([sys.executable, "-I", "-B", "-X", "utf8", "-u",
                                str(Path(__file__).resolve()), "--fixture-child", exe],

@@ -6,6 +6,7 @@ import re
 import time
 import json
 import queue
+import secrets
 import threading
 from datetime import datetime
 from pathlib import Path
@@ -18,11 +19,13 @@ import engine
 import api_probe
 import client
 import ledger
+import benchmark
+from session_view import SessionPicker, context_stats
 from pages import History,Settings,ApiDialog,detail,note
 from dashboard import Dashboard
 from design import *
 
-APPNAME='Codex Sentinel'
+APPNAME='Codex Sentinel 2'
 APPICON=engine.ROOT/'sentinel.ico'
 class Window(QWidget):
     def __init__(self,folder,testing=False):
@@ -31,8 +34,10 @@ class Window(QWidget):
         self.db=ledger.Ledger(folder)
         self.cfg=self.db.cfg
         self.bank=engine.Bank(folder)
-        self.monitor=telemetry.Monitor()
+        self.monitor=telemetry.Monitor(Path(folder)/'sessions' if testing else None)
+        self.monitor.select(self.cfg['session_id'])
         self.live={}
+        self.auto_target=''
         self.defaults=telemetry.defaults()
         self.provider=client.provider()
         self.events=queue.SimpleQueue()
@@ -51,7 +56,7 @@ class Window(QWidget):
         self.tray=None
         self.invocation=None
         self.last_cfg=0
-        self.setWindowTitle('Codex Sentinel · 模型哨兵')
+        self.setWindowTitle('Codex Sentinel 2 · 模型哨兵')
         self.setWindowIcon(QIcon(str(APPICON)))
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setWindowFlags(Qt.WindowType.Window|Qt.WindowType.FramelessWindowHint)
@@ -62,7 +67,7 @@ class Window(QWidget):
         root.addWidget(self.deck)
         root.setSizeConstraint(QVBoxLayout.SizeConstraint.SetNoConstraint)
         self.full=QWidget()
-        form=arrange(QVBoxLayout,self.full,(17,12,13,13),11)
+        form=arrange(QVBoxLayout,self.full,(17,9,13,10),9)
         logo=label()
         logo.setPixmap(icon('shield',MINT).pixmap(26,26))
         self.pin=tool('pin','窗口置顶',self.toggle_pin)
@@ -71,7 +76,7 @@ class Window(QWidget):
         self.set_pin_icon()
         self.topbar=QWidget()
         header=arrange(QHBoxLayout,self.topbar,(0,0,4,0),5)
-        pack(header,logo,label('Codex Sentinel',TEXT,17,True),1,self.pin,
+        pack(header,logo,label('Codex Sentinel',TEXT,17,True),label(' 2.0',MINT,11,True),1,self.pin,
              tool('mini','切换到悬浮条',self.toggle_mini),
              tool('min','最小化',self.showMinimized),tool('close','关闭或收至托盘',self.close))
         self.topbar.mousePressEvent=self.drag
@@ -135,7 +140,7 @@ class Window(QWidget):
 
     def size_app(self):
         screen=self.screen().availableGeometry()
-        self.setFixedSize(*( (320,47) if self.ismini else (min(screen.width()-8,480),min(screen.height()-12,726)) ))
+        self.setFixedSize(*( (320,47) if self.ismini else (min(screen.width()-8,496),min(screen.height()-12,798)) ))
         self.keep_visible()
     def keep_visible(self):
         area=self.screen().availableGeometry()
@@ -172,7 +177,8 @@ class Window(QWidget):
         self.tray.setToolTip(APPNAME)
         menu=QMenu(self)
         for name,fn in [('显示主面板',self.show_full),('悬浮条',self.show_mini),('指纹检测',lambda:self.request('finger')),
-                        ('能力测试',lambda:self.request('bench')),('暂停或恢复监测',self.pause),('退出',self.quit)]:
+                        ('能力测试',lambda:self.request('bench')),('工具诊断',lambda:self.request('tools')),
+                        ('选择监测会话',self.pick_session),('暂停或恢复监测',self.pause),('退出',self.quit)]:
             if name=='退出': menu.addSeparator()
             action=menu.addAction(name)
             action.triggered.connect(lambda _,f=fn:f())
@@ -224,7 +230,7 @@ class Window(QWidget):
             self.quit()
     def target(self):
         s=self.cfg
-        return dict(model=s['model'] or self.defaults.get('model') or self.live.get('model') or '',
+        return dict(model=s['model'] or self.defaults.get('model') or self.auto_target,
                     effort=s['effort'] or self.defaults.get('effort') or '',source='Codex',provider=self.provider)
     def update_target(self):
         self.defaults=telemetry.defaults()
@@ -239,6 +245,23 @@ class Window(QWidget):
         self.reschedule()
         self.tick()
         self.message('已暂停会话监测和定时任务' if self.cfg['paused'] else '监测已恢复')
+    def pick_session(self):
+        if not self.isVisible() or self.ismini: self.show_full()
+        dialog=SessionPicker(self)
+        ok=dialog.exec()
+        selected=dialog.selected
+        dialog.deleteLater()
+        if not ok: return
+        self.monitor.select(selected)
+        self.cfg['session_id']=selected
+        self.db.save()
+        self.had_issue=False
+        self.tick()
+        if not self.busy:
+            status='已锁定所选主会话' if selected else '已恢复自动跟随'
+            if self.cfg['paused']: status+='  ·  监测已暂停'
+            elif not self.cfg['watch']: status+='  ·  请在设置中开启只读监测'
+            self.message(status)
     def footer_action(self):
         if self.busy:
             self.batch.clear()
@@ -268,11 +291,13 @@ class Window(QWidget):
         clipped(self.foot,msg, 366 if self.busy else 272)
         mini=self.home
         f,b=mini.fp,mini.bt
-        clipped(self.mtitle,self.target()['model'] or '未配置',137)
-        self.mval.setText('取样中…' if self.busy else (percent(f['probability']) if f else '—')+'  /  '+(str(b['score'])+' 分' if b else '—'))
+        fraction=context_stats(self.live)['fraction']
+        suffix=f'  ·  窗 {fraction:.0%}' if fraction is not None else ''
+        clipped(self.mtitle,self.target()['model'] or '未配置',90 if suffix else 137)
+        self.mval.setText('取样中…' if self.busy else (percent(f['probability']) if f else '—')+'  /  '+(str(b['score'])+' 分' if b else '—')+suffix)
         warning=next((r['status'] for r in (f,b) if r and r['status'] in WARN+CHECK),None)
         tint(self.mdot,color(warning) if warning else (MUTED if cfg['paused'] or not f else color(f['status'])),16)
-        self.mini.setToolTip(msg+'   ·   指纹置信度 / 能力得分')
+        self.mini.setToolTip(msg+'   ·   指纹置信度 / 能力得分'+(' · 上下文占用' if suffix else ''))
         if self.tray: self.tray.setToolTip((APPNAME+'   '+msg)[:95])
     def tick(self):
         if self.closing: return
@@ -281,6 +306,8 @@ class Window(QWidget):
             self.live=dict(state='已暂停' if s['paused'] else '未开启')
         else:
             self.live=self.monitor.poll()
+            if not s['session_id'] and self.live.get('model'):
+                self.auto_target=self.live['model']
         self.home.update_live(self.live)
         if time.monotonic()-self.last_cfg>20:
             self.update_target()
@@ -323,7 +350,14 @@ class Window(QWidget):
         if not samples: return note(self,'无法重算','没有保留该轮数字样本。')
         target={k:r[k] for k in ['model','effort','source','provider']}
         self.begin(['review'],target,review=dict(samples=samples,ts=r['ts']))
-    def request(self,kind,target=None,api=None,automatic=False):
+    def compare(self):
+        from views_v2 import choose_efforts
+        if self.busy: return
+        pair=choose_efforts(self)
+        if pair:
+            self.request('bench',pair=pair)
+
+    def request(self,kind,target=None,api=None,automatic=False,pair=None):
         if self.busy or self.closing or self.modal: return
         if not automatic and (not self.isVisible() or self.ismini): self.show_full()
         target=target or self.target()
@@ -334,6 +368,7 @@ class Window(QWidget):
             return note(self,'需要 Codex CLI','请选择已登录的本机 codex.exe，或使用自定义 API 取样。')
         kinds=(['finger']*(api.get('rounds',1) if api else self.cfg['rounds'])) if kind in ('finger','deep') else [kind]
         if kind=='deep': kinds.append('bench')
+        if pair: kinds=['bench','bench']
         if len(kinds)>self.cfg['limit']-self.db.used():
             if automatic: return self.message('今日剩余轮数不足，计划已跳过',AMBER)
             return note(self,'今日剩余轮数不足','请减少检测轮数，或在设置中更改上限。')
@@ -341,25 +376,36 @@ class Window(QWidget):
             self.modal=True
             from urllib.parse import urlsplit
             host=urlsplit(api['url']).netloc if api else '本机 Codex CLI'
-            calls=f'最多 {api_probe.MAX_CALLS} 次 API 请求' if kind=='token' else f"{len(kinds)*3} 次"+(' API 请求' if api else '独立 CLI 会话')
-            text=f"{target['model']}   /   {target['effort'] or '默认'}\n{host}\n\n将启动 {calls}，计入今日 {len(kinds)} 轮。实际用量按服务商计费或扣减订阅额度。"
+            calls={'tools':'1 次独立 CLI 会话','token':f'最多 {api_probe.MAX_CALLS} 次 API 请求',
+                   'bench':('12 次' if pair else ('6 次' if self.cfg['level'] else '6 至 10 次'))+'独立 CLI 会话'}.get(kind)
+            calls=calls or f"{len(kinds)*3} 次"+(' API 请求' if api else '独立 CLI 会话')
+            eff=' 与 '.join(pair) if pair else target['effort'] or '默认'
+            text=f"{target['model']}   /   {eff}\n{host}\n\n将启动 {calls}，计入今日 {len(kinds)} 轮。实际用量按服务商计费或扣减订阅额度。"
             if kind=='finger' and not engine.model_key(target['model'],self.bank.models):
                 text+='\n\n此模型未收录，只能比较近似候选，无法核实一致性。'
-            if kind=='bench': text+='\n\n工具项会要求 Codex 在只读临时目录查找两份测试文件。'
+            if kind=='tools': text+='\n\n只读两份临时文件，单独检查工具是否可用，不计入能力基线。'
+            if kind=='bench':
+                level=self.cfg['level'] or (3 if pair else 0)
+                text+='\n\n难度与长文本目标   '+benchmark.profile(level,self.cfg['context_level'])+' token。CLI 自身指令和推理还会产生额外用量。'
+                if pair: text+='\n两组使用相同题目，单独保存，不计入预警基线。'
             if not api: text+='\n\n使用现有 CLI 配置。采样与当前聊天相互独立。'
             ok=note(self,'开始'+ledger.KINDS[kind]+'检测？',text,True)
             self.modal=False
             if not ok: return
-        self.begin(kinds,target,api=api,automatic=automatic)
+        self.begin(kinds,target,api=api,automatic=automatic,pair=pair)
 
     def maintenance(self,kind):
         if self.busy: return
         self.begin([kind],self.target())
 
-    def begin(self,kinds,target,api=None,automatic=False,review=None):
+    def begin(self,kinds,target,api=None,automatic=False,review=None,pair=None):
         self.cancel=threading.Event()
         self.batch=kinds.copy()
         self.total=len(kinds)
+        self.pair=pair
+        self.options=dict(level=self.cfg['level'],context_level=self.cfg['context_level'])
+        if pair:
+            self.options.update(pair=secrets.token_hex(8),seed=secrets.randbits(64),level=self.cfg['level'] or 3)
         self.automatic=automatic
         self.invocation=(target,api,review)
         self.busy=True
@@ -367,14 +413,15 @@ class Window(QWidget):
         self.set_controls(False)
         self.next_job()
     def set_controls(self,on):
-        for b in (self.home.start,self.home.ability,self.settings,self.save_button): b.setEnabled(on)
+        for b in (self.home.start,self.home.ability,self.home.test_tools,self.home.compare,self.settings,self.save_button): b.setEnabled(on)
         self.stop_btn.setEnabled(True)
     def next_job(self):
         kind=self.batch.pop(0)
         target,api,review=self.invocation
         self.current=kind
         self.index=self.total-len(self.batch)
-        if kind in ('finger','bench','token'):
+        if self.pair: target=dict(target,effort=self.pair[self.index-1])
+        if kind in ('finger','bench','token','tools'):
             try: self.db.spend()
             except RuntimeError as e:
                 return self.finish(str(e),AMBER)
@@ -393,7 +440,7 @@ class Window(QWidget):
                     progress('正在回放 Dubias 公开样本…')
                     self.events.put(('checked',self.bank.check_builtin()))
                 else:
-                    result=engine.run(kind,target,self.bank,exe,api,cancel,progress,review)
+                    result=engine.run(kind,target,self.bank,exe,api,cancel,progress,review,self.options)
                     self.events.put(('record',result))
             except client.Stopped:
                 self.events.put(('stopped',None))
@@ -436,7 +483,8 @@ class Window(QWidget):
                 else: note(self,'检测失败',r['error'])
                 return
             if r['status'] in WARN+CHECK:
-                self.notify(r['status'],r['model']+'  ·  '+(r.get('note') or '能力测试低于历史基线，请核对工具权限和配置。'),r)
+                reason='、'.join(r.get('signals',[])) or r.get('note') or '测试项缺少读取证据，本轮未纳入基线。'
+                self.notify(r['status'],r['model']+'  ·  '+reason,r)
             if self.batch:
                 if self.automatic and (self.cfg['paused'] or ledger.quiet(self.cfg,datetime.now().hour)):
                     return self.finish('后续计划已暂停',AMBER)
@@ -445,7 +493,7 @@ class Window(QWidget):
             self.finish(summary,color(r['status']))
             if not self.automatic and self.isVisible() and not self.ismini:
                 if r['source']=='API' or self.total>1 or r['kind']=='review': self.switch(1)
-                if self.total==1: detail(self,r)
+                if self.total==1 or self.pair: detail(self,r)
             elif r['status'] not in WARN+CHECK and not self.automatic:
                 self.notify('检测完成',summary,r)
             return
@@ -464,7 +512,7 @@ class SingleInstance:
     def __init__(self,test=False):
         dll=ctypes.windll.kernel32
         dll.CreateEventW.restype=ctypes.c_void_p
-        name='Local\\CodexSentinel.Window.1'
+        name='Local\\CodexSentinel.Window.2'
         if test: name+='.'+str(os.getpid())
         self.handle=ctypes.c_void_p(dll.CreateEventW(None,False,False,name))
         self.duplicate=dll.GetLastError()==183
@@ -485,7 +533,22 @@ def offline_test(folder):
         first=SingleInstance(test=True)
         second=SingleInstance(test=True)
         assert not first.duplicate and second.duplicate
+        sessions=Path(tmp)/'sessions'
+        sessions.mkdir()
+        records=[dict(type='session_meta',payload=dict(id='demo-a',thread_name='示例会话 · 离线自检')),
+                 dict(type='turn_context',payload=dict(model='gpt-5.4',effort='high')),
+                 dict(type='event_msg',payload=dict(type='token_count',info=dict(
+                     last_token_usage=dict(total_tokens=103360),model_context_window=258400)))]
+        (sessions/'demo.jsonl').write_text(''.join(json.dumps(r)+'\n' for r in records),encoding='utf8')
         win=Window(tmp,testing=True)
+        assert win.monitor.sessions()[0]['id']=='demo-a'
+        win.monitor.select('demo-a')
+        for _ in range(4):
+            win.tick()
+            if win.home.meter.bar.value()==400: break
+        assert win.live.get('session_id')=='demo-a' and win.home.meter.bar.value()==400
+        win.monitor.select()
+        win.tick()
         win.setup_tray()
         if win.tray: assert win.tray.isVisible()
         win.show()
@@ -497,6 +560,14 @@ def offline_test(folder):
         import lmfpd
         assert len(lmfpd.generate_challenges(3))==3
         assert api_probe._bank()['classes']
+        import views_v2
+        def local_probe(prompt,files,diag):
+            if files and 'ticket-1.txt' in files:
+                return json.dumps({'proof':[v.strip().split('=')[1] for v in files.values()]})
+            return '{}'
+        probe=benchmark.run(local_probe,lambda _: None,seed=35,context_level=1)
+        assert len(probe['details'])==8 and probe['details'][-1]['score']==100
+        assert 6<=probe['actual_calls']<=10 and views_v2.text_score(None)=='—'
         row=dict(kind='finger',model='gpt-5.4',effort='low',source='Codex',provider='offline',seconds=0,**result)
         entry=win.db.add(row)
         assert entry['status']=='指纹匹配' and len(win.db.samples(entry['id']))==3
@@ -521,7 +592,9 @@ def offline_test(folder):
         win.db.db.close()
         (folder/'smoke.json').write_text(json.dumps(dict(models=len(win.bank.models),version=win.bank.version,
             prediction=result['prediction'],confidence=result['probability'],tray=QSystemTrayIcon.isSystemTrayAvailable(),
-            cli=bool(client.find_cli()),single_instance=second.duplicate,quota=0),indent=2),encoding='utf8')
+            cli=bool(client.find_cli()),single_instance=second.duplicate,quota=0,
+            dimensions=len(probe['details']),adaptive_calls=probe['actual_calls'],
+            context_percent=win.home.meter.bar.value()/10),indent=2),encoding='utf8')
     return 0
 
 def main():
