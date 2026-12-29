@@ -17,7 +17,7 @@ import telemetry
 import benchmark
 from session_view import ContextMeter,session_title,context_stats,exact
 
-EFFORTS=['默认','none','minimal','low','medium','high','xhigh','ultra']
+EFFORTS=['默认','none','minimal','low','medium','high','xhigh','max','ultra','persistent']
 def effort_box(current):
     w=combo(EFFORTS)
     if current and current not in EFFORTS: w.addItem(current)
@@ -152,6 +152,8 @@ class ApiDialog(QDialog):
         return ['finger','token'][self.kind.currentIndex()],target,api
 
 def detail(app,r):
+    if r['kind']=='visual' and not r.get('error'):
+        return app.studio(True,r)
     if r.get('version')==benchmark.VERSION and r.get('kind') in ('bench','tools') and not r.get('error'):
         from views_v2 import show_report
         return show_report(app,r)
@@ -218,7 +220,7 @@ class History(QWidget):
         pack(v,row(label('●  指纹置信度',MINT,12),label('●  能力得分',VIOLET,12),1,label('单位  % / 分',DIM,11)),
              self.chart,label('下方色块按本地小时汇总待复测与告警次数，颜色越亮次数越多。',DIM,11,wrap=True),rule(),self.total)
         pack(arrange(QVBoxLayout,self,(0,0,4,10),12),row((self.filter,1),self.period),panel,
-             self.hint,row(label('检测记录',TEXT,15,True),1,self.export),self.items,self.more,1)
+             self.hint,row(label('检测记录',TEXT,15,True),1,button('历史作品',lambda:app.studio(True),'link',28),self.export),self.items,self.more,1)
         self.period.currentIndexChanged.connect(self.draw)
         self.filter.currentIndexChanged.connect(self.draw)
         self.filtered=[]
@@ -258,6 +260,7 @@ class History(QWidget):
             clipped(nm,r['model']+'  ·  '+(r['effort'] or '默认'),202)
             stat=r['status']
             val=r.get('prediction') or r.get('tokenizer') or ''
+            if r['kind']=='visual': val='鹈鹕骑自行车'
             if 'score' in r: val=f"{r['score']} 分"
             if r['kind']=='bench': val+='  ·  '+r.get('profile','旧版')
             if r.get('probability') is not None: val+='  '+percent(r['probability'])

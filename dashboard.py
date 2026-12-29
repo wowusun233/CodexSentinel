@@ -33,6 +33,7 @@ class Dashboard(QWidget):
         self.openbench=button('报告  ›',self.bench_detail,'link',23)
         self.test_tools=button('工具诊断',lambda:app.request('tools'),'link',23)
         self.compare=button('强度对照',app.compare,'link',23)
+        self.visual=button('鹈鹕 SVG',app.studio,'link',23)
         self.profile=label('',MUTED,12)
         self.metrics=[]
         grid=arrange(QGridLayout,space=7)
@@ -50,7 +51,7 @@ class Dashboard(QWidget):
             self.metrics.append((num,bar))
             grid.addLayout(row(title,(bar,1),num,space=4),i//2,i%2)
         pack(k,row(label('能力评测',TEXT,14,True),self.score,1,self.base,self.openbench),grid,
-             rule(),row(self.profile,1,self.test_tools,self.compare))
+             rule(),row(self.profile,1,self.visual,self.test_tools,self.compare,space=4))
         v.addWidget(ratings)
         info,k=card((16,7,16,10),6)
         self.live_status=label('',DIM,12)

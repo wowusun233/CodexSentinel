@@ -9,6 +9,7 @@ import tempfile
 import time
 import api_probe
 import benchmark
+import pelican
 import client
 
 ROOT = Path(__file__).resolve().parent
@@ -150,7 +151,8 @@ def run(kind,target,bank,exe,api,cancel,progress,review=None,options=None):
     start=time.monotonic()
     options=options or {}
     is_bench=kind in ('bench','tools')
-    result=dict(**target,kind=kind,ts=time.time(),version=benchmark.VERSION if is_bench else bank.version)
+    version=pelican.VERSION if kind=='visual' else (benchmark.VERSION if is_bench else bank.version)
+    result=dict(**target,kind=kind,ts=time.time(),version=version)
     if options.get('pair'): result['pair']=options['pair']
     models=[]
     def remember(name):
@@ -161,10 +163,12 @@ def run(kind,target,bank,exe,api,cancel,progress,review=None,options=None):
         if api:
             return api_probe.ask(api['url'],api['key'],target['model'],target['effort'],api['protocol'],prompt,cancel,remember)
         if diag is not None:
-            return client.ask_cli(exe,target['model'],target['effort'],prompt,files,cancel,remember,True,diag=diag)
+            return client.ask_cli(exe,target['model'],target['effort'],prompt,files,cancel,remember,is_bench,diag=diag)
         return client.ask_cli(exe,target['model'],target['effort'],prompt,files,cancel,remember,is_bench)
     try:
-        if is_bench:
+        if kind=='visual':
+            result.update(pelican.run(ask,progress))
+        elif is_bench:
             result.update(benchmark.run(ask,progress,level=options.get('level',0),
                 context_level=options.get('context_level',2),seed=options.get('seed'),tools_only=kind=='tools'))
         elif kind=='token':

@@ -120,6 +120,11 @@ def parse_cli(out,err,code,allow_tools,on_model,diag=None,files=None):
         if on_model and isinstance(e.get('model'),str):
             on_model(e['model'])
         ty=e.get('type')
+        if ty in ('thread.started','turn.started','turn.completed'):
+            reason=e.get('reasoning')
+            effort=e.get('reasoning_effort') or (reason.get('effort') if isinstance(reason,dict) else None)
+            if effort in ('none','minimal','low','medium','high','xhigh','max','ultra','persistent'):
+                stats['reported_effort']=effort
         if ty=='turn.completed':
             done=True
             usage=e.get('usage')
@@ -178,21 +183,21 @@ def parse_cli(out,err,code,allow_tools,on_model,diag=None,files=None):
     if code or not done or not answer:
         raise RuntimeError(classify_error(err.decode('utf8','replace')+' '.join(errors)))
     if not allow_tools and calls:
-        raise RuntimeError('检测到额外工具调用，此次数字样本无效。')
+        raise RuntimeError('检测到额外工具调用，此次样本无效。')
     return answer
 
-def ask_cli(exe,model,effort,prompt,files,cancel,on_model,bench=False,diag=None):
+def ask_cli(exe,model,effort,prompt,files,cancel,on_model,bench=False,diag=None,timeout=None):
     """Use the native CLI and optionally populate a redacted per-call diagnostics dict."""
     start=time.monotonic()
     if diag is not None:
         diag.update(_empty_stats())
     try:
-        return _ask_cli(exe,model,effort,prompt,files,cancel,on_model,bench,diag)
+        return _ask_cli(exe,model,effort,prompt,files,cancel,on_model,bench,diag,timeout)
     finally:
         if diag is not None:
             diag['duration']=round(time.monotonic()-start,3)
 
-def _ask_cli(exe,model,effort,prompt,files,cancel,on_model,bench,diag):
+def _ask_cli(exe,model,effort,prompt,files,cancel,on_model,bench,diag,timeout=None):
     check(cancel)
     if not exe:
         raise RuntimeError('没有找到 codex.exe，请在设置中指定本机 Codex CLI。')
@@ -215,7 +220,7 @@ def _ask_cli(exe,model,effort,prompt,files,cancel,on_model,bench,diag):
                 cwd=work,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
         except OSError as exc:
             raise RuntimeError('无法启动 codex.exe，请检查设置中的文件路径和权限。') from exc
-        limit=600 if effort in ('ultra','xhigh','high','') else 300
+        limit=timeout or (600 if effort in ('ultra','max','persistent','xhigh','high','') else 300)
         deadline=time.monotonic()+limit
         try:
             data=prompt.encode('utf8')

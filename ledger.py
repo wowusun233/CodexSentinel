@@ -12,7 +12,7 @@ DEFAULT = dict(model='', effort='', cli='', mode='智能提醒', interval=180, r
                limit=12, quiet=False, start_hour=23, end_hour=8, notify=True, paused=False,
                pin=False, opacity=100, watch=True, samples=True, close_tray=True,
                level=0, context_level=2, session_id='')
-KINDS = {'finger':'指纹', 'bench':'能力', 'token':'分词器', 'review':'重算','tools':'工具诊断'}
+KINDS = {'finger':'指纹', 'bench':'能力', 'token':'分词器', 'review':'重算','tools':'工具诊断','visual':'鹈鹕 SVG'}
 WARN = ('指纹持续不符', '能力持续下降', '单项持续下降','分词器不符')
 CHECK = ('建议复测','能力波动','单项波动','工具待核验','工具回答有误','候选交替','版本相近')
 def nowstr(ts):
@@ -68,6 +68,8 @@ def assess(item, history):
     same = [r for r in history if comparable(item,r) and not r.get('error')]
     if item.get('error'):
         return '检测失败'
+    if kind=='visual':
+        return '作品已保存'
     if kind == 'token':
         return {None:'无法判断', True:'分词器匹配', False:'分词器不符'}[item['match']]
     if kind == 'tools':
@@ -110,8 +112,9 @@ class Ledger:
         self.folder=Path(folder)
         self.folder.mkdir(parents=True, exist_ok=True)
         # v1 may still be running. Take a read-only SQLite snapshot once.
-        legacy=self.folder/'sentinel.db'
-        path=self.folder/'sentinel-v2.db'
+        legacy=self.folder/'sentinel-v2.db'
+        if not legacy.is_file(): legacy=self.folder/'sentinel.db'
+        path=self.folder/'sentinel-v2.1.db'
         first=not path.exists() and legacy.is_file()
         if first:
             import uuid
@@ -135,6 +138,7 @@ class Ledger:
         CREATE TABLE IF NOT EXISTS config(id INTEGER PRIMARY KEY, value TEXT);
         CREATE TABLE IF NOT EXISTS history(id INTEGER PRIMARY KEY, data TEXT, samples TEXT);
         CREATE TABLE IF NOT EXISTS budget(day TEXT PRIMARY KEY, used INTEGER);
+        CREATE TABLE IF NOT EXISTS artwork(id INTEGER PRIMARY KEY, svg TEXT NOT NULL);
         """)
         row=self.db.execute('SELECT value FROM config WHERE id=1').fetchone()
         self.cfg=DEFAULT.copy()
@@ -162,6 +166,7 @@ class Ledger:
 
     def add(self, row):
         row=dict(row)
+        art=row.pop('svg',None)
         data=row.pop('samples',None) if 'samples' in row else None
         if not self.cfg['samples']:
             data=None
@@ -170,16 +175,23 @@ class Ledger:
         with self.db:
             cur=self.db.execute('INSERT INTO history(data,samples) VALUES(?,?)',
                 (json.dumps(row,ensure_ascii=False), json.dumps(data) if data else None))
+            if art and row['kind']=='visual' and not row.get('error'):
+                self.db.execute('INSERT INTO artwork(id,svg) VALUES(?,?)',(cur.lastrowid,art))
         row.update(id=cur.lastrowid,stored=bool(data))
         self.rows.insert(0,row)
         return row
+
+    def artwork(self,i):
+        r=self.db.execute('SELECT svg FROM artwork WHERE id=?',(i,)).fetchone()
+        if not r: raise ValueError('找不到这幅画的 SVG。')
+        return r[0]
 
     def samples(self,i):
         data=self.db.execute('SELECT samples FROM history WHERE id=?',(i,)).fetchone()
         return json.loads(data[0]) if data and data[0] else None
 
 def export_rows(rows, path):
-    fields=['time','kind','model','effort','source','reported','version','status','prediction',
+    fields=['time','kind','model','effort','source','reported','reported_effort','version','status','prediction',
             'probability','score','base','delta','profile','path_mode','baseline_n','threshold','signals','confirmed',
             'pair','actual_calls','input_tokens','output_tokens','reasoning_tokens','tokenizer','seconds','note','error']
     if str(path).lower().endswith('.csv'):

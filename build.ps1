@@ -32,6 +32,9 @@ try {
     $data = [ordered]@{
         'bank/data.bin' = 'bank'
         'bank/check.json' = 'bank'
+        'visual_template.html' = '.'
+        'demo/pelican-a.svg' = 'demo'
+        'demo/pelican-b.svg' = 'demo'
         'sentinel.ico' = '.'
         'tokenizer_bank.json' = '.'
         'LICENSE-Dubias.txt' = '.'
@@ -46,8 +49,8 @@ try {
     }
     $options = @(
         '--noconfirm', '--clean', '--noupx', '--onefile', '--windowed',
-        '--name', 'CodexSentinel-v2', '--icon', 'sentinel.ico',
-        '--distpath', 'dist-v2', '--workpath', 'build-v2',
+        '--name', 'CodexSentinel-v2.1', '--icon', 'sentinel.ico',
+        '--distpath', 'dist-v2.1', '--workpath', 'build-v2.1',
         '--collect-data', 'lmfpd', '--collect-data', 'certifi'
     )
     foreach ($entry in $data.GetEnumerator()) {
@@ -71,14 +74,15 @@ try {
     }
     & $python -X utf8 -m PyInstaller @options app.py
     if ($LASTEXITCODE) { throw 'PyInstaller build failed.' }
-    $output = Get-Item -LiteralPath 'dist-v2\CodexSentinel-v2.exe'
+    $output = Get-Item -LiteralPath 'dist-v2.1\CodexSentinel-v2.1.exe'
     $inspect = @'
 from PyInstaller.archive.readers import CArchiveReader
 from pathlib import Path
-pkg = CArchiveReader("dist-v2/CodexSentinel-v2.exe")
+pkg = CArchiveReader("dist-v2.1/CodexSentinel-v2.1.exe")
 archive = {k.replace(chr(92), "/") for k in pkg.toc}
 required = {"bank/data.bin", "bank/check.json", "sentinel.ico", "tokenizer_bank.json",
-            "LICENSE-Dubias.txt", "lmfpd/templates.json", "certifi/cacert.pem"}
+            "LICENSE-Dubias.txt", "lmfpd/templates.json", "certifi/cacert.pem",
+            "demo/pelican-a.svg","demo/pelican-b.svg","visual_template.html"}
 required.update(p.as_posix() for p in Path("licenses").rglob("*") if p.is_file())
 if missing := required - archive:
     raise SystemExit("Missing EXE resources: " + ", ".join(sorted(missing)))
