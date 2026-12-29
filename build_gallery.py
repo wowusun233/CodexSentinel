@@ -32,8 +32,8 @@ def main():
     drawings,failures,missing=collect()
     print('Drawings',len(drawings),'failures',failures,'pending',len(missing))
     if not drawings: return
-    folder=Path('dist-v2.1')
-    folder.mkdir(exist_ok=True)
+    folder=Path('release')/'static'
+    folder.mkdir(exist_ok=True,parents=True)
     page=pelican.render(drawings,library=True,failures=failures)
     for dest in [folder,Path('qa-pelican')]:
         dest.mkdir(exist_ok=True)

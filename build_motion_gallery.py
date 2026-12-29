@@ -9,7 +9,7 @@ import time
 import motion_run as runs
 import motion_report as report
 
-OUT=runs.ROOT/'dist-v2.2'
+OUT=runs.ROOT/'release'/'animations'
 
 def collect():
     levels=runs.inventory()
@@ -52,7 +52,7 @@ def collect():
     return rows,errors,missing
 
 def write(dest,content):
-    dest.parent.mkdir(exist_ok=True)
+    dest.parent.mkdir(exist_ok=True,parents=True)
     tmp=dest.with_suffix('.partial')
     tmp.write_text(content,encoding='utf8',newline='\n')
     tmp.replace(dest)

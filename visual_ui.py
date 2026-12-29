@@ -407,7 +407,7 @@ class Studio(QDialog):
         self.fill()
     def import_html(self):
         import sys
-        base=Path(sys.executable).parent if getattr(sys,'frozen',False) else pelican.ROOT/'dist-v2.2.2'
+        base=Path(sys.executable).parent if getattr(sys,'frozen',False) else pelican.ROOT/'release'
         file,_=QFileDialog.getOpenFileName(self,'导入本地作品或参考图库',str(base),'HTML (*.html *.htm)')
         if not file: return
         try:

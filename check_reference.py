@@ -12,8 +12,8 @@ from check_visual import payload
 from design import STYLE
 
 def main():
-    output=Path('qa-v221-reference')
-    output.mkdir(exist_ok=True)
+    output=Path('qa/reference')
+    output.mkdir(exist_ok=True,parents=True)
     qt=QApplication([])
     qt.setStyle('Fusion')
     qt.setStyleSheet(STYLE)

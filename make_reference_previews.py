@@ -11,7 +11,8 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QImage
 
 ROOT=Path(__file__).resolve().parent
-REPORT=ROOT/'dist-v2.2/Pelican-animations.html'
+# Historical, byte-for-byte audited preview input, independent of new reports.
+REPORT=ROOT/'archive/Pelican-animations.html'
 TARGET=ROOT/'reference/animation-previews'
 AUDITED='eebd8cf15e41e5c7af675eaa90c56c0795acdc54a356f07c88a462559b42b54d'
 W,H=272,170
