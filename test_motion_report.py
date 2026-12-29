@@ -56,13 +56,14 @@ class Report(unittest.TestCase):
         page=report.render([result],library=True)
         payload=unpack(page)
         self.assertNotIn(EXAMPLE,page)
-        self.assertNotIn('allow-same-origin',page)
-        self.assertIn("setAttribute('sandbox','allow-scripts')",page)
+        self.assertNotIn("setAttribute('sandbox'",page)
+        self.assertIn('frame.srcdoc=decode(w.frame64)',page)
         self.assertEqual(payload['prompt'],report.PROMPT)
         w=payload['works'][0]
         self.assertTrue(w['animated'])
         self.assertEqual(base64.b64decode(w['source64']).decode(),EXAMPLE)
-        self.assertIn("connect-src 'none'",base64.b64decode(w['frame64']).decode())
+        self.assertNotIn("Content-Security-Policy",base64.b64decode(w['frame64']).decode())
+        self.assertIn('下载原作',page)
         w['frame64']=report.b64('<script>forbidden()</script>')
         self.assertEqual(report.import_report(self.db,rewrap(payload)),1)
         self.assertEqual(self.db.used(),0)
@@ -72,12 +73,13 @@ class Report(unittest.TestCase):
         self.assertNotIn('forbidden()',base64.b64decode(fresh['works'][0]['frame64']).decode())
         self.assertEqual(report.import_report(self.db,page),0)
 
-    def test_rejected_submission_keeps_only_metadata(self):
+    def test_text_only_submission_retained_outside_metadata(self):
         sample=job(body='only an explanation')
         with patch('motion_report.capture',return_value=sample):
             result=self.db.add(report.run('mock',sample,Event()))
         self.assertTrue(result['error'])
-        self.assertEqual(result['status'],'检测失败')
+        self.assertEqual(result['status'],'仅存原文')
+        self.assertEqual(self.db.original(result['id']),sample['reply'])
         self.assertEqual(result['run_id'],sample['run_id'])
         self.assertEqual(result['initial_entries'],0)
         self.assertEqual(result['output_tokens'],14)
@@ -125,5 +127,5 @@ class Report(unittest.TestCase):
     def test_local_speed_selector_and_self_closed_input(self):
         html=EXAMPLE.replace('<body>','<body><select id="speed"><option value="2">2x</option></select><input type="range"/>')
         self.assertEqual(report.validate(job(body=html))['svg'],html)
-        with self.assertRaises(ValueError):
-            report.validate(job(body=html.replace('id="speed"','onchange="open()"')))
+        active=html.replace('id="speed"','onchange="open()"')
+        self.assertEqual(report.validate(job(body=active))['svg'],active)

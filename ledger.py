@@ -68,6 +68,7 @@ def assess(item, history):
     kind = item['kind']
     same = [r for r in history if comparable(item,r) and not r.get('error')]
     if item.get('error'):
+        if kind=='motion' and item.get('has_original'): return '仅存原文'
         return '检测失败'
     if kind=='motion':
         if item.get('playback') and item['playback']!=['moving']: return '播放待核验'
@@ -144,6 +145,7 @@ class Ledger:
         CREATE TABLE IF NOT EXISTS history(id INTEGER PRIMARY KEY, data TEXT, samples TEXT);
         CREATE TABLE IF NOT EXISTS budget(day TEXT PRIMARY KEY, used INTEGER);
         CREATE TABLE IF NOT EXISTS artwork(id INTEGER PRIMARY KEY, svg TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS motion_original(id INTEGER PRIMARY KEY, body BLOB NOT NULL);
         """)
         row=self.db.execute('SELECT value FROM config WHERE id=1').fetchone()
         self.cfg=DEFAULT.copy()
@@ -172,22 +174,22 @@ class Ledger:
     def add(self, row):
         row=dict(row)
         art=row.pop('svg',None)
+        raw=row.pop('reply',None)
+        row.pop('has_original',None)
+        row.setdefault('ts',time.time())
         if row['kind']=='motion':
-            # This column is never a directly executable file or a Qt preview.
-            # Validate on all write paths, including imported reports.
-            row.pop('reply',None)
+            if isinstance(raw,str):
+                row.pop('samples',None)
+                return self._add_motion(row,raw)
+            # Bundled, imported and older works already contain extracted HTML.
             if not row.get('error'):
                 import motion_safety
-                try:
-                    art=motion_safety.extract(art)
+                if isinstance(art,str) and art:
                     row['animated']=motion_safety.detect_animation(art)
-                except ValueError as exc:
-                    art=None
-                    row['error']=str(exc)
+                else: row['error']='没有收到作品内容。'
         data=row.pop('samples',None) if 'samples' in row else None
         if not self.cfg['samples']:
             data=None
-        row.setdefault('ts',time.time())
         row['status']=assess(row,self.rows)
         with self.db:
             cur=self.db.execute('INSERT INTO history(data,samples) VALUES(?,?)',
@@ -197,6 +199,43 @@ class Ledger:
         row.update(id=cur.lastrowid,stored=bool(data))
         self.rows.insert(0,row)
         return row
+
+    def _add_motion(self,row,raw):
+        import motion_report
+        row['has_original']=True
+        pending=dict(row,status='仅存原文',error='原始回复已保存，HTML 提取尚未完成。')
+        # Commit independently. Even an interrupted extraction leaves a usable
+        # entry. The reply is never copied into history JSON, samples or CSV.
+        with self.db:
+            i=self.db.execute('INSERT INTO history(data) VALUES(?)',(json.dumps(pending),)).lastrowid
+            self.db.execute('INSERT INTO motion_original(id,body) VALUES(?,?)',
+                            (i,raw.encode('utf8','surrogatepass')))
+        pending.update(id=i,stored=False)
+        self.rows.insert(0,pending)
+        art=None
+        try:
+            row=motion_report.validate(dict(row,reply=raw))
+            art=row.pop('svg')
+        except ValueError as exc:
+            row['error']=str(exc)
+        except Exception as exc:
+            row['error']=f'提取 HTML 时出错（{type(exc).__name__}），可查看完整回复。'
+        row['status']=assess(row,self.rows)
+        try:
+            with self.db:
+                if art is not None:
+                    self.db.execute('INSERT INTO artwork(id,svg) VALUES(?,?)',(i,art))
+                self.db.execute('UPDATE history SET data=? WHERE id=?',(json.dumps(row),i))
+        except sqlite3.Error as exc:
+            pending['error']=f'原始回复已保存，写入 HTML 时出错（{exc}）。'
+            return pending
+        row.update(id=i,stored=False)
+        self.rows[0]=row
+        return row
+
+    def original(self,i):
+        record=self.db.execute('SELECT body FROM motion_original WHERE id=?',(i,)).fetchone()
+        return record[0].decode('utf8','surrogatepass') if record else None
 
     def artwork(self,i):
         r=self.db.execute('SELECT svg FROM artwork WHERE id=?',(i,)).fetchone()

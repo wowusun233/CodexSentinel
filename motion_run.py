@@ -38,10 +38,9 @@ def capture(exe,model,effort,cancel):
                 version=VERSION,ts=time.time(),actual_calls=1)
     try:
         reply=motion_cli.generate(exe,model,effort,PROMPT,cancel,remember,diag)
+        if isinstance(reply,str): result['reply']=reply
         if diag.get('initial_entries')!=0 or not diag.get('run_id'):
             raise RuntimeError('没有取得独立空目录启动记录。')
-        if len(reply)>2000000: raise RuntimeError('作品过大')
-        result['reply']=reply
     except client.Stopped: raise
     except RuntimeError as exc: result['error']=str(exc)
     except Exception as exc: result['error']='未完成（'+type(exc).__name__+'）'

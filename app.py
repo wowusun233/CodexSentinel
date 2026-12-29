@@ -6,6 +6,7 @@ import re
 import time
 import json
 import queue
+import sqlite3
 import secrets
 import threading
 from datetime import datetime
@@ -25,7 +26,7 @@ from pages import History,Settings,ApiDialog,detail,note
 from dashboard import Dashboard
 from design import *
 
-APPNAME='Codex Sentinel 2.2.1'
+APPNAME='Codex Sentinel 2.2.2'
 APPICON=engine.ROOT/'sentinel.ico'
 class Window(QWidget):
     def __init__(self,folder,testing=False):
@@ -76,7 +77,7 @@ class Window(QWidget):
         self.set_pin_icon()
         self.topbar=QWidget()
         header=arrange(QHBoxLayout,self.topbar,(0,0,4,0),5)
-        pack(header,logo,label('Codex Sentinel',TEXT,17,True),label(' 2.2.1',MINT,11,True),1,self.pin,
+        pack(header,logo,label('Codex Sentinel',TEXT,17,True),label(' 2.2.2',MINT,11,True),1,self.pin,
              tool('mini','切换到悬浮条',self.toggle_mini),
              tool('min','最小化',self.showMinimized),tool('close','关闭或收至托盘',self.close))
         self.topbar.mousePressEvent=self.drag
@@ -387,9 +388,10 @@ class Window(QWidget):
             text=f"{target['model']}   /   {eff}\n{host}\n\n将启动 {calls}，计入今日 {len(kinds)} 轮。实际用量按服务商计费或扣减订阅额度。"
             if artists:
                 text='\n'.join(f"第{i}组    {a['model']}  /  {a['effort'] or '默认'}" for i,a in enumerate(artists,1))
-                text+=f'\n\n使用本机 Codex CLI，启动 {len(artists)} 次独立会话，计入 {len(artists)} 轮，消耗账号额度。完成后将作品和来源存入本机历史并打开离线 HTML。'
+                text+=f'\n\n使用本机 Codex CLI，启动 {len(artists)} 次独立会话，计入 {len(artists)} 轮，消耗账号额度。作品和来源存入本机历史。'
                 if kind=='motion':
-                    text+='\n\n每次从独立空目录开始，只发送同一句题面。使用 CLI 登录和内置指令，不加载当前项目和个人配置。动画将在浏览器的隔离框架内运行。'
+                    text+='\n\n每次从独立空目录开始，只发送同一句题面。使用 CLI 登录和内置指令，不加载当前项目和个人配置。完整回复保存在本机。'
+                    text+='完成后浏览器打开'+('对照报告。' if len(artists)>1 or reference else '原作 HTML。')
                     if reference:
                         text+=f"\n\n内置参考    {reference['model']} / {reference['effort']}\n仅生成上面一份新作。参考作品只用于本地对比，不会发给模型。"
             if kind=='finger' and not engine.model_key(target['model'],self.bank.models):
@@ -416,6 +418,7 @@ class Window(QWidget):
         self.pair=pair
         self.artists=artists
         self.drawings=[]
+        self.text_only=[]
         self.compare_reference=reference if kinds==['motion'] else None
         self.options=dict(level=self.cfg['level'],context_level=self.cfg['context_level'])
         if pair:
@@ -475,7 +478,8 @@ class Window(QWidget):
             if event=='progress':
                 if not self.cancel.is_set(): self.message(data)
                 continue
-            if self.cancel.is_set() or event=='stopped':
+            delivered=event=='record' and data.get('kind')=='motion' and 'reply' in data
+            if (self.cancel.is_set() and not delivered) or event=='stopped':
                 return self.finish('已取消，已完成的轮次保留',AMBER)
             if event=='failed':
                 self.finish(data,RED)
@@ -492,17 +496,30 @@ class Window(QWidget):
                 return
             if self.compare_reference and data['kind']=='motion':
                 data['reference_run_id']=self.compare_reference['run_id']
-            r=self.db.add(data)
+            try:
+                r=self.db.add(data)
+            except sqlite3.Error as exc:
+                reason=f'本地历史写入失败（{exc}）。'
+                self.finish(reason,RED)
+                if delivered:
+                    import source_view
+                    source_view.show_source(self,dict(data,error=reason+' 请在关闭前导出原文。'),data['reply'])
+                elif not self.closing: note(self,'未能保存记录',reason)
+                return
             self.home.draw()
             if self.tab==1: self.history.refresh()
-            if r.get('error'):
-                if self.drawings: r['error']+='\n第一组已保存，可在「历史作品」中打开。'
-                self.finish(r['error'],RED)
+            if self.cancel.is_set(): return self.finish('已取消，已收到的回复已保存',AMBER)
+            if r.get('error') and r.get('has_original'):
+                self.text_only.append(r)
+            elif r.get('error'):
+                msg=r['error']
+                if self.drawings or self.text_only: msg+='\n第一组已保存，可在「历史作品」中打开。'
+                self.finish(msg,RED)
                 if self.automatic or not self.isVisible():
-                    self.notify('检测未完成',r['error'],r)
-                else: note(self,'检测失败',r['error'])
+                    self.notify('检测未完成',msg,r)
+                else: note(self,'检测失败',msg)
                 return
-            if r['kind'] in ('visual','motion'): self.drawings.append(r)
+            elif r['kind'] in ('visual','motion'): self.drawings.append(r)
             if r['status'] in WARN+CHECK:
                 reason='、'.join(r.get('signals',[])) or r.get('note') or '测试项缺少读取证据，本轮未纳入基线。'
                 self.notify(r['status'],r['model']+'  ·  '+reason,r)
@@ -510,11 +527,24 @@ class Window(QWidget):
                 if self.automatic and (self.cfg['paused'] or ledger.quiet(self.cfg,datetime.now().hour)):
                     return self.finish('后续计划已暂停',AMBER)
                 return self.next_job()
+            if self.text_only:
+                first=self.text_only[0]
+                msg=f'已保存 {self.total} 份原文，提取到 {len(self.drawings)} 份 HTML'
+                self.finish(msg,AMBER)
+                if self.isVisible() and not self.ismini:
+                    import source_view
+                    summary=first['error']
+                    if self.total>1: summary+=f' {msg}。可在「历史作品」中查看各组结果。'
+                    source_view.show_source(self,dict(first,error=summary),self.db.original(first['id']))
+                else: self.notify('原文已保存',msg,first)
+                return
             summary=f"已完成 {self.total} 轮   ·   {r['status']}"
             self.finish(summary,color(r['status']))
             if r['kind'] in ('visual','motion'):
                 if self.isVisible() and not self.ismini:
-                    from visual_ui import shown
+                    from visual_ui import shown,open_original
+                    if r['kind']=='motion' and self.total==1 and not self.compare_reference:
+                        return open_original(self,r)
                     shown(self,([self.compare_reference] if self.compare_reference else [])+self.drawings)
                 else: self.notify('作品已保存','在「历史 → 历史作品」查看 HTML 报告。',r)
                 return
@@ -543,7 +573,7 @@ class SingleInstance:
         if test: name+='.'+str(os.getpid())
         self.handle=ctypes.c_void_p(dll.CreateEventW(None,False,False,name))
         self.duplicate=dll.GetLastError()==183
-        self.version_handle=ctypes.c_void_p(dll.CreateEventW(None,False,False,name+'.references'))
+        self.version_handle=ctypes.c_void_p(dll.CreateEventW(None,False,False,name+'.originals'))
         self.old_instance=self.duplicate and dll.GetLastError()!=183
         if self.duplicate: dll.SetEvent(self.handle)
     def watch(self,w):
@@ -599,7 +629,7 @@ def offline_test(folder):
         assert 6<=probe['actual_calls']<=10 and views_v2.text_score(None)=='—'
         import motion_report,motion_safety,visual_ui
         report=motion_report.sample()
-        assert 'PAYLOAD64' not in report and 'sandbox' in report
+        assert 'PAYLOAD64' not in report and '下载原作' in report and 'frame.srcdoc' in report
         (folder/'offline-demo.html').write_text(report,encoding='utf8')
         # Only the disposable QA database contains the demo. Deliberately omit
         # model samples, credentials and CLI-generated provenance.
@@ -625,6 +655,34 @@ def offline_test(folder):
         assert len(win.db.rows)==1 and win.db.used()==0
         assert 'PAYLOAD64' not in motion_library.full_gallery()
         picker.hide()
+        from source_view import SourceDialog
+        def submission(text,level):
+            return win.db.add(dict(kind='motion',model='离线演示',effort=level,source='本机示例',
+                    provider='offline',seconds=0,version=motion_report.VERSION,reply=text,
+                    run_id='sentinel-fixture-'+secrets.token_hex(16),initial_entries=0,artifact_source='reply'))
+        doc=('<!doctype html>\r\n<html lang="zh"><meta charset="utf-8">\r\n'
+             '<body onload="draw()">\r\n<svg viewBox="0 0 120 120"></svg>\r\n'
+             '<script>\r\nfunction draw(){\r\n  const svg = document.querySelector("svg");\r\n'
+             '  svg.innerHTML = "<circle cx=\'60\' cy=\'60\' r=\'48\'/>";\r\n'
+             '  svg.animate([{opacity:0},{opacity:1}], {duration:900, iterations:Infinity});\r\n'
+             '}\r\n</script>\r\n</body></html>')
+        raw='这是一份 HTML。\r\n'+chr(96)*3+'html\r\n'+doc+'\r\n'+chr(96)*3
+        saved=submission(raw,'low')
+        assert win.db.original(saved['id'])==raw and win.db.artwork(saved['id'])==doc
+        assert motion_report.save_original(tmp,doc,saved).read_bytes()==doc.encode('utf8')
+        missed=submission('只返回了说明文字。','ultra')
+        assert missed['status']=='仅存原文' and win.db.original(missed['id'])=='只返回了说明文字。'
+        archive=visual_ui.Studio(win,True,saved)
+        archive.show()
+        app.processEvents()
+        assert archive.original.isVisible() and archive.source.isVisible()
+        archive.grab().save(str(folder/'originals.png'))
+        viewer=SourceDialog(archive,saved,win.db.original(saved['id']))
+        viewer.show()
+        app.processEvents()
+        viewer.grab().save(str(folder/'source.png'))
+        viewer.hide()
+        archive.hide()
         row=dict(kind='finger',model='gpt-5.4',effort='low',source='Codex',provider='offline',seconds=0,**result)
         entry=win.db.add(row)
         assert entry['status']=='指纹匹配' and len(win.db.samples(entry['id']))==3
@@ -652,6 +710,7 @@ def offline_test(folder):
             cli=bool(client.find_cli()),single_instance=second.duplicate,quota=0,
             dimensions=len(probe['details']),adaptive_calls=probe['actual_calls'],
             context_percent=win.home.meter.bar.value()/10,motion_demo=picker.items.count(),
+            original_html=True,original_text=True,
             references=picker.ref_list.count(),reference_models=picker.ref_model.count()-1),indent=2),encoding='utf8')
     return 0
 
@@ -667,7 +726,7 @@ def main():
     instance=SingleInstance()
     if instance.duplicate:
         if instance.old_instance and '--tray' not in sys.argv:
-            note(None,'请先退出正在运行的 2.2 版','请右击托盘中的 Codex Sentinel 图标，选择「退出」，再启动 2.2.1。新版与旧版共用历史和设置。')
+            note(None,'请先退出正在运行的旧版本','请右击托盘中的 Codex Sentinel 图标，选择「退出」，再启动 2.2.2。新版与旧版共用历史和设置。')
         return 0
     folder=Path(os.environ.get('LOCALAPPDATA') or Path.home()/'AppData/Local')/'CodexSentinel'
     window=Window(folder)

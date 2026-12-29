@@ -2,7 +2,6 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; frame-src 'self' about:; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'none'; base-uri 'none'; form-action 'none'; object-src 'none'">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta id="payload" content="PAYLOAD64">
 <title>鹈鹕骑自行车  ·  2D 动画  ·  Codex Sentinel</title>
@@ -215,7 +214,7 @@ button:disabled{opacity:.48;cursor:auto}
 </section>
 <footer><p id="footnote"></p><button id="end" class="primary">揭晓来源</button></footer>
 </div></main>
-<dialog id="instructions"><h2>测试题面</h2><p id="prompt"></p><p>每组单独创建一个空目录，只向 Codex 发送上面这句话。没有示例、项目文件或额外构图要求。CLI 自带系统指令、工具说明及环境信息。生成后在本地提取源码并隔离播放，控制按钮由报告提供。</p><button class="primary" id="close">关闭</button></dialog>
+<dialog id="instructions"><h2>测试题面</h2><p id="prompt"></p><p>每组单独创建一个空目录，只向 Codex 发送上面这句话。没有示例、项目文件或额外构图要求。CLI 自带系统指令、工具说明及环境信息。对比页给两份副本添加播放控件。点「下载原作」可单独查看模型写的 HTML。</p><button class="primary" id="close">关闭</button></dialog>
 <dialog id="zoom">
 <div class="bar"><strong id="zoomname"></strong><div class="spacer"></div><input id="scale" type="range" min="100" max="350" step="25" value="100" aria-label="放大比例"><span id="mult"></span><button id="back">关闭</button></div>
 <div id="viewer"><div class="film" id="big"></div></div>
@@ -223,7 +222,7 @@ button:disabled{opacity:.48;cursor:auto}
 <dialog id="code"><div class="bar"><strong id="codehead">作品源码</strong><div class="spacer"></div><button id="codeclose">关闭</button></div><textarea readonly spellcheck="false" class="source" aria-label="提取的动画源码"></textarea></dialog>
 <noscript>请使用启用了 JavaScript 的浏览器打开这份本地报告。</noscript>
 <script>
-/* Model code lives exclusively in opaque-origin, script-only sandboxed frames. */
+/* Each player needs its own document for SVG IDs, styles and the animation clock. */
 const $=s=>document.querySelector(s), skeleton=document.documentElement.cloneNode(true)
 const data=JSON.parse(new TextDecoder().decode(Uint8Array.from(atob($('#payload').content),c=>c.charCodeAt(0))))
 let works=data.works, pair=works.length===2
@@ -249,7 +248,17 @@ function identify(box,i){
  if(!shown)n.append(el('small','','  ·  来源隐藏'))
  box.append(n)
 }
-const decode=s=>new TextDecoder().decode(Uint8Array.from(atob(s),c=>c.charCodeAt(0)))
+const bytes=s=>Uint8Array.from(atob(s),c=>c.charCodeAt(0))
+const decode=s=>new TextDecoder().decode(bytes(s))
+function saveOriginal(w,i){
+ const a=el('a')
+ const blob=new Blob([bytes(w.source64)],{type:'text/html;charset=utf-8'})
+ const url=URL.createObjectURL(blob)
+ a.href=url
+ a.download='Pelican-'+name(i).replace(/[^\w.-]+/g,'-')+'-'+letters[i]+'.html'
+ a.click()
+ setTimeout(()=>URL.revokeObjectURL(url),30000)
+}
 let paused=false,gridPaused=false
 function post(f,freeze){f.contentWindow?.postMessage({type:freeze?'pelican:pause':'pelican:play'},'*')}
 function playback(w){
@@ -282,9 +291,6 @@ function mount(box,w,caption,grid=false){
  const frame=el('iframe')
  frame.title=caption
  frame.tabIndex=box.id==='big'?0:-1
- frame.setAttribute('sandbox','allow-scripts')
- frame.setAttribute('referrerpolicy','no-referrer')
- frame.setAttribute('allow',"camera 'none'; microphone 'none'; geolocation 'none'; clipboard-read 'none'; clipboard-write 'none'")
  frame.onload=()=>{if(grid?gridPaused:paused)post(frame,true)}
  frame.srcdoc=decode(w.frame64)
  box.append(frame);resize.observe(box);fit(box)
@@ -350,7 +356,9 @@ function draw(){
     enlarge.onclick=()=>zoom(i)
     const source=el('button','plain','源码')
     source.onclick=()=>{$('#codehead').textContent=name(i)+' · 动画源码';$('.source').value=decode(w.source64);$('#code').showModal()}
-    top.replaceChildren(title,source,enlarge)
+    const original=el('button','plain','下载原作')
+    original.onclick=()=>saveOriginal(w,i)
+    top.replaceChildren(title,original,source,enlarge)
     meta.replaceChildren();meta.hidden=!shown
     if(shown){
       if(data.demo)meta.append(el('p','','离线演示 · 未调用测试模型'))

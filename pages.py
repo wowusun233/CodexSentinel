@@ -152,6 +152,9 @@ class ApiDialog(QDialog):
         return ['finger','token'][self.kind.currentIndex()],target,api
 
 def detail(app,r):
+    if r['kind']=='motion' and r.get('error') and (r.get('has_original') or r.get('artifact_source')=='reply'):
+        import source_view
+        return source_view.show_source(app,r,app.db.original(r['id']))
     if r['kind'] in ('visual','motion') and not r.get('error'):
         return app.studio(True,r)
     if r.get('version')==benchmark.VERSION and r.get('kind') in ('bench','tools') and not r.get('error'):
@@ -261,6 +264,7 @@ class History(QWidget):
             stat=r['status']
             val=r.get('prediction') or r.get('tokenizer') or ''
             if r['kind']=='visual': val='鹈鹕骑自行车'
+            if r['kind']=='motion' and r.get('error') and r.get('has_original'): val='查看原文'
             if r['kind']=='motion' and not r.get('error'):
                 val='动画 HTML' if r.get('animated') else '无明显动画'
                 if r.get('imported'): val+='  ·  导入'

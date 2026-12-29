@@ -4,8 +4,8 @@ param(
     [switch]$Install,
     [switch]$CheckOnly,
     [switch]$PortableFolder,
-    [string]$BuildFolder = 'build-v2.2.1',
-    [string]$OutputFolder = 'dist-v2.2.1'
+    [string]$BuildFolder = 'build-v2.2.2',
+    [string]$OutputFolder = 'dist-v2.2.2'
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -57,7 +57,7 @@ try {
     $format = if ($PortableFolder) { '--onedir' } else { '--onefile' }
     $options = @(
         '--noconfirm', '--clean', '--noupx', $format, '--windowed',
-        '--name', 'CodexSentinel-v2.2.1', '--icon', 'sentinel.ico',
+        '--name', 'CodexSentinel-v2.2.2', '--icon', 'sentinel.ico',
         '--distpath', $OutputFolder, '--workpath', $BuildFolder,
         '--collect-data', 'lmfpd', '--collect-data', 'certifi'
     )
@@ -83,16 +83,16 @@ try {
     & $python -X utf8 -m PyInstaller @options app.py
     if ($LASTEXITCODE) { throw 'PyInstaller build failed.' }
     if ($PortableFolder) {
-        $dir = Join-Path $OutputFolder 'CodexSentinel-v2.2.1'
+        $dir = Join-Path $OutputFolder 'CodexSentinel-v2.2.2'
         $bundled = Join-Path $dir '_internal'
         foreach ($resource in $data.Keys) {
             if (!(Test-Path -LiteralPath (Join-Path $bundled $resource))) { throw "Missing folder resource: $resource" }
         }
-        if (!(Test-Path -LiteralPath (Join-Path $dir 'CodexSentinel-v2.2.1.exe'))) { throw 'Missing executable.' }
+        if (!(Test-Path -LiteralPath (Join-Path $dir 'CodexSentinel-v2.2.2.exe'))) { throw 'Missing executable.' }
         Write-Host "Built portable folder $dir"
         return
     }
-    $output = Get-Item -LiteralPath (Join-Path $OutputFolder 'CodexSentinel-v2.2.1.exe')
+    $output = Get-Item -LiteralPath (Join-Path $OutputFolder 'CodexSentinel-v2.2.2.exe')
     $inspect = @'
 from PyInstaller.archive.readers import CArchiveReader
 from pathlib import Path

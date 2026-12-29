@@ -1,4 +1,4 @@
-"""Offline animation library. Never run received HTML in the host page or Qt."""
+"""Keep the model's HTML separate from the optional comparison player."""
 import base64
 from datetime import datetime
 import hashlib
@@ -34,20 +34,15 @@ def validate(row):
     return r
 
 def run(exe,target,cancel):
-    row=capture(exe,target['model'],target.get('effort',''),cancel)
-    try: return validate(row)
-    except ValueError as exc:
-        # Preserve attempt identity and usage, never the rejected model text.
-        row.pop('reply',None)
-        row['error']=str(exc)
-        return row
+    # The ledger commits the exact reply before trying to find its HTML.
+    return capture(exe,target['model'],target.get('effort',''),cancel)
 
 def render(rows,*,demo=False,library=False,failures=None,planned=None):
     if not 1<=len(rows)<=(60 if library else 2) or any(r['version']!=VERSION for r in rows):
         raise ValueError('请选择同一题面的动画作品。')
     works=[]
     for row in rows:
-        html=safety.extract(row['svg'])
+        html=row['svg']
         item={k:row.get(k) for k in FIELDS}
         item.update(reference=bool(row.get('reference')),html_sha256=digest(html),animated=safety.detect_animation(html),
                     time=datetime.fromtimestamp(row['ts']).strftime('%Y-%m-%d %H:%M:%S') if row.get('ts') else None,
@@ -111,6 +106,21 @@ def sample():
 
 def build(db,rows):
     return render([dict(r,svg=db.artwork(r['id'])) for r in rows])
+
+def save_original(folder,html,row):
+    """No player markup, newline conversion or other changes to the HTML."""
+    directory=Path(folder)/'画作原件'
+    directory.mkdir(exist_ok=True)
+    name='-'.join(re.sub(r'[^a-zA-Z0-9._-]','_',str(row.get(key) or 'default'))[:48]
+                  for key in ('model','effort'))
+    key=str(row.get('id') or 'ref')+'-'+digest(html)[:12]
+    path=directory/f'Pelican-{name}-{key}.html'
+    content=html.encode('utf8')
+    if not path.exists() or path.read_bytes()!=content:
+        # Leave locally edited copies alone.
+        if path.exists(): path=directory/(path.stem+'-'+secrets.token_hex(4)+'.html')
+        with path.open('xb') as f: f.write(content)
+    return path
 
 def save(folder,html,*,demo=False):
     folder=Path(folder)/'画作报告'

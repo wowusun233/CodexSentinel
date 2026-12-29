@@ -202,7 +202,7 @@ def run(kind,target,bank,exe,api,cancel,progress,review=None,options=None):
         raise
     except Exception as exc:
         result['error']=f'检测未完成（{type(exc).__name__}）。请运行设置中的离线自检。'
-    client.check(cancel)
+    if kind!='motion' or 'reply' not in result: client.check(cancel)
     result.setdefault('seconds',round(time.monotonic()-start,1))
     result.setdefault('reported',', '.join(models))
     return result

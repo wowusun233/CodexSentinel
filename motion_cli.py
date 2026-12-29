@@ -1,8 +1,8 @@
 """One raw stdin prompt in a fresh, empty workspace, with the native CLI's own login.
 
 No project or caller instructions are appended. Codex still supplies its built-in
-instructions, platform context and any mandatory managed policy. The returned text
-must go through the caller's HTML validator. This module never opens a browser.
+instructions, platform context and any mandatory managed policy. The caller
+archives the final message verbatim. This module never opens a browser.
 """
 import os
 from pathlib import Path

@@ -72,7 +72,7 @@ QProgressBar::chunk {background:#62e3bf;border-radius:2px;}
 def color(status):
     if status in WARN or status=='检测失败':
         return RED
-    if status in CHECK or status=='轻微波动':
+    if status in CHECK or status in ('轻微波动','仅存原文'):
         return AMBER
     if status in ('指纹匹配','基线内','分词器匹配','运行中','工具正常'):
         return MINT

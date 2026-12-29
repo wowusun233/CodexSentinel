@@ -12,19 +12,32 @@ import pelican
 import motion_report
 import motion_run
 import motion_library as refs
+import source_view
 
 def artworks(db):
-    return [r for r in db.rows if r['kind'] in ('motion','visual') and not r.get('error')]
+    return [r for r in db.rows if (r['kind'] in ('motion','visual') and not r.get('error'))
+            or (r['kind']=='motion' and (r.get('has_original') or r.get('artifact_source')=='reply'))]
 
 def compatible(rows):
-    return 1<=len(rows)<=2 and len({(r['kind'],r['version']) for r in rows})==1
+    return (1<=len(rows)<=2 and not any(r.get('error') for r in rows)
+            and len({(r['kind'],r['version']) for r in rows})==1)
+
+def open_original(app,r):
+    """Launch the exact extracted HTML in the user's normal browser."""
+    try:
+        html=r['svg'] if r.get('reference') else app.db.artwork(r['id'])
+        path=motion_report.save_original(app.db.folder,html,r)
+        if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(path))):
+            note(app,'原作已保存，请用浏览器打开',str(path))
+    except (OSError,ValueError) as exc:
+        note(app,'无法打开原作',str(exc))
 
 def shown(app,records=(),demo=False,export=False):
     try:
         if not demo and not compatible(records):
             raise ValueError('请选一至两份同一题面的作品。')
         report=motion_report if demo or records[0]['kind']=='motion' else pelican
-        # Always rebuild the wrapper even when importing or opening a single work.
+        # Comparisons and exported reports add playback controls to copies.
         if demo:
             html=report.sample()
         elif any(r.get('reference') for r in records):
@@ -88,7 +101,7 @@ class Studio(QDialog):
         super().__init__(app)
         self.app=app
         self.targets=None
-        self.setWindowTitle('Codex Sentinel 2.2.1  ·  鹈鹕骑行与动画对比')
+        self.setWindowTitle('Codex Sentinel 2.2.2  ·  鹈鹕骑行与动画对比')
         area=app.screen().availableGeometry()
         self.setFixedSize(min(area.width()-14,584),min(area.height()-54,688))
         self.ref_selected=None
@@ -152,7 +165,7 @@ class Studio(QDialog):
             box.addWidget(card0)
         self.hint=label('',AMBER,12,wrap=True)
         self.start=button('核对用量',self.prepare,'go',36)
-        pack(box,self.hint,rule(),label('请选模型支持的思考强度。离线报告在隔离框架中播放动画，可查看模型、请求强度和用量。实际强度以服务端处理为准。',MUTED,12,wrap=True),
+        pack(box,self.hint,rule(),label('单次测试直接打开原作，对照测试打开盲评报告。每份回复均保存在「历史作品」，可查看原文或单独打开 HTML。',MUTED,12,wrap=True),
              row(1,button('关闭',self.reject),self.start))
         self.mode.currentIndexChanged.connect(self.changed)
         self.changed()
@@ -211,8 +224,9 @@ class Studio(QDialog):
         self.ref_other=combo([])
         self.ref_other.setMaxVisibleItems(12)
         self.ref_open=button('打开作品',self.open_reference,'go')
+        self.ref_original=button('打开原作',lambda:open_original(self,self.active_reference()),'link')
         self.ref_test=button('新测一份对比',self.test_against)
-        self.ref_save=button('导出 HTML',lambda:self.open_reference(True))
+        self.ref_save=button('导出报告',lambda:self.open_reference(True))
         self.ref_icons={}
         self.ref_list.currentItemChanged.connect(self.reference_changed)
         self.ref_list.itemDoubleClicked.connect(lambda item:shown(self,[self.active_reference()]))
@@ -222,7 +236,7 @@ class Studio(QDialog):
         pack(box,row((self.ref_model,5),(self.ref_level,3),self.ref_all),
              self.ref_count,(self.ref_list,1),self.ref_anchor,
              row(label('对照作品',MUTED,12),(self.ref_other,1)),
-             row(self.ref_test,1,self.ref_save,self.ref_open))
+             row(self.ref_test,1,self.ref_original,self.ref_save,self.ref_open))
         self.filter_refs()
         return view
     def active_reference(self):
@@ -271,14 +285,14 @@ class Studio(QDialog):
         self.ref_other.clear()
         self.ref_other.addItem('仅查看上方选中的参考作品',None)
         for i,r in enumerate(self.records):
-            if (r['kind']!='motion' or r['version']!=motion_report.VERSION or
+            if (r['kind']!='motion' or r.get('error') or r['version']!=motion_report.VERSION or
                 r.get('demo') or r.get('run_id') in self.ref_ids): continue
             self.ref_other.addItem('我的  ·  '+refs.title(r)+'  ·  '+nowstr(r['ts']),('local',i))
         for i,r in enumerate(self.references):
             if r is not current:self.ref_other.addItem('参考  ·  '+refs.title(r),('ref',i))
         self.ref_other.blockSignals(False)
         if prior and prior[0]=='local':self.choose_other(prior)
-        for control in (self.ref_test,self.ref_save,self.ref_open,self.ref_other):
+        for control in (self.ref_test,self.ref_original,self.ref_save,self.ref_open,self.ref_other):
             control.setEnabled(current is not None)
         if current:self.ref_info.setText('内置参考    '+refs.title(current))
         elif self.mode.currentIndex()==2:self.mode.setCurrentIndex(1)
@@ -289,7 +303,7 @@ class Studio(QDialog):
                 self.ref_other.setCurrentIndex(n)
                 return
     def comparison_changed(self):
-        self.ref_open.setText('开始盲评' if self.ref_other.currentData() else '打开作品')
+        self.ref_open.setText('开始盲评' if self.ref_other.currentData() else '查看报告')
     def open_reference(self,export=False):
         work=self.active_reference()
         if not work:return
@@ -347,20 +361,45 @@ class Studio(QDialog):
         self.details=label('',MUTED,12,wrap=True)
         self.details.setMinimumHeight(50)
         self.open=button('打开 HTML',self.open_html,'go')
-        self.export=button('导出 HTML',lambda:self.open_html(True))
+        self.export=button('导出报告',lambda:self.open_html(True))
+        self.source=button('查看原文',self.view_source,'link')
+        self.original=button('打开原作',lambda:open_original(self,self.selection()[0]),'go')
+        self.original.setToolTip('在默认浏览器中直接打开模型生成的 HTML')
+        self.save_original=button('另存原作',self.export_original,'link')
         self.svg=button('保存 SVG',self.save_svg)
         self.compare_local=button('与参考对比',self.pick_local)
         self.query=''
         self.limit=30
         self.focus=focus
         self.more=button('加载更多',self.extend,'link',24)
-        pack(root,row((self.search,1),button('导入 HTML',self.import_html,'link',26)),row(label('选一份查看，选两份同题作品对比。旧版静态图可单独查看。',DIM,12),1,self.more),
-             (self.items,1),self.details,row(self.svg,self.compare_local,1,self.export,self.open))
+        pack(root,row((self.search,1),button('导入 HTML',self.import_html,'link',26)),row(label('双击打开原作，单选查看原文，选两份同题作品对比。',DIM,12),1,self.more),
+             (self.items,1),row((self.details,1),self.save_original),
+             row(self.svg,self.source,self.compare_local,1,self.export,self.open,self.original))
         self.search.textChanged.connect(self.filter)
         self.items.itemSelectionChanged.connect(self.change_selection)
-        self.items.itemDoubleClicked.connect(lambda item:shown(self,[self.records[item.data(Qt.ItemDataRole.UserRole)]]))
+        self.items.itemDoubleClicked.connect(self.activate_item)
         self.fill()
         return box
+    def activate_item(self,item):
+        r=self.records[item.data(Qt.ItemDataRole.UserRole)]
+        if r.get('error'): return source_view.show_source(self,r,self.db.original(r['id']))
+        if r['kind']=='motion': return open_original(self,r)
+        shown(self,[r])
+    def view_source(self):
+        rows=self.selection()
+        if len(rows)==1:
+            r=rows[0]
+            source_view.show_source(self,r,self.db.original(r['id']))
+    def export_original(self):
+        rows=self.selection()
+        if len(rows)!=1 or rows[0]['kind']!='motion' or rows[0].get('error'): return
+        r=rows[0]
+        name,_=QFileDialog.getSaveFileName(self,'另存原作 HTML',f"Pelican-{r['id']}.html",'HTML (*.html *.htm)')
+        if not name: return
+        path=Path(name)
+        if path.suffix.lower() not in ('.html','.htm'): path=Path(name+'.html')
+        try: path.write_bytes(self.db.artwork(r['id']).encode('utf8'))
+        except (OSError,ValueError) as exc: note(self,'无法保存原作',str(exc))
     def filter(self,value):
         self.query=value.strip().casefold()
         self.limit=30
@@ -368,7 +407,7 @@ class Studio(QDialog):
         self.fill()
     def import_html(self):
         import sys
-        base=Path(sys.executable).parent if getattr(sys,'frozen',False) else pelican.ROOT/'dist-v2.2.1'
+        base=Path(sys.executable).parent if getattr(sys,'frozen',False) else pelican.ROOT/'dist-v2.2.2'
         file,_=QFileDialog.getOpenFileName(self,'导入本地作品或参考图库',str(base),'HTML (*.html *.htm)')
         if not file: return
         try:
@@ -405,13 +444,15 @@ class Studio(QDialog):
             name=r['model']+'   /   请求强度 '+(r.get('effort') or '默认')+('   ·   导入' if r.get('imported') else '')
             fmt='旧版静态' if r['kind']=='visual' else ('动画' if r.get('animated') else '未检测到动画')
             if r.get('playback') and r['playback']!=['moving']: fmt='播放待核验'
+            if r.get('error'): fmt='仅存原文' if r.get('has_original') else '旧版未保存'
             info=f"{time}   ·   {measure(r['seconds'])}   ·   {fmt}   ·   {r['version']}"+('  ·  补测' if r.get('attempt')==2 else '')
             usage='输入 '+number(r.get('input_tokens'))+'    输出 '+number(r.get('output_tokens'))+'    推理 '+number(r.get('reasoning_tokens'))
             src=f"{r['source']} / {r['provider']}    ·    CLI 返回 {r.get('reported') or '未提供'} / {r.get('reported_effort') or '未提供'}"
             text='\n'.join([name,info,usage,src])
             if self.query not in text.casefold(): continue
             selected=(r['id'] in keep or self.focus and (self.focus['id']==r['id'] or
-                    (self.focus.get('pair') and self.focus['pair']==r.get('pair'))))
+                    (self.focus.get('pair') and self.focus['pair']==r.get('pair') and
+                     not self.focus.get('error') and not r.get('error'))))
             if self.items.count()>=self.limit and not selected:
                 more=True
                 continue
@@ -437,13 +478,24 @@ class Studio(QDialog):
         n=len(rows)
         self.open.setEnabled(compatible(rows))
         self.export.setEnabled(compatible(rows))
+        single=n==1 and rows[0]['kind']=='motion'
+        playable=bool(single and not rows[0].get('error'))
+        self.original.setVisible(playable)
+        self.original.setEnabled(playable)
+        self.save_original.setVisible(playable)
+        can_read=bool(single and (rows[0].get('has_original') or rows[0].get('error')))
+        self.source.setVisible(can_read)
+        self.source.setEnabled(can_read)
+        self.source.setText('查看原文' if single and rows[0].get('has_original') else '查看原因')
         self.svg.setEnabled(n==1 and rows[0]['kind']=='visual')
         self.svg.setVisible(self.svg.isEnabled())
-        self.compare_local.setEnabled(n==1 and rows[0]['kind']=='motion' and rows[0]['version']==motion_report.VERSION
+        self.compare_local.setEnabled(playable and rows[0]['version']==motion_report.VERSION
                   and not rows[0].get('demo') and rows[0].get('run_id') not in self.ref_ids)
-        self.compare_local.setVisible(n==1 and rows[0]['kind']=='motion')
-        self.open.setText('对比 HTML' if n==2 else '打开 HTML')
+        self.compare_local.setVisible(playable)
+        self.open.setText('对比 HTML' if n==2 else '查看报告')
         if n>2: msg='一次最多对比两份，请取消多余的选择。'
+        elif single and rows[0].get('error'): msg=rows[0]['error']
+        elif any(r.get('error') for r in rows): msg='其中一份未提取到 HTML。可单独选择它查看原因。'
         elif n==2 and not compatible(rows): msg='这两份作品的题面不同。请选择两份动画，或两幅旧版静态图。'
         elif n:
             msg='\n'.join(f"#{r['id']}   {r['model']}   /   {r.get('effort') or '默认'}    ·    {nowstr(r['ts'])}" for r in rows)

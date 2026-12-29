@@ -72,7 +72,7 @@ def main():
             f=Path(browser.call_args.args[0].toLocalFile())
             assert f.exists()
             pair=f.read_text(encoding='utf8')
-            assert 'sandbox' in pair and len(payload(pair)['works'])==2
+            assert '下载原作' in pair and len(payload(pair)['works'])==2
             assert '<circle r="5"><animate' not in pair
             d=visual_ui.Studio(w,True,w.db.rows[0])
             d.show()
@@ -90,7 +90,7 @@ def main():
             exported=Path(home)/'export.html'
             with patch('visual_ui.QFileDialog.getSaveFileName',return_value=(str(exported),'HTML')):
                 d.export.click()
-                assert exported.is_file() and 'sandbox' in exported.read_text(encoding='utf8')
+                assert exported.is_file() and '下载原作' in exported.read_text(encoding='utf8')
             d.hide()
             assert w.db.used()==2
             incoming=Path(home)/'test-gallery.html'
