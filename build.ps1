@@ -4,8 +4,8 @@ param(
     [switch]$Install,
     [switch]$CheckOnly,
     [switch]$PortableFolder,
-    [string]$BuildFolder = 'build-v2.2',
-    [string]$OutputFolder = 'dist-v2.2'
+    [string]$BuildFolder = 'build-v2.2.1',
+    [string]$OutputFolder = 'dist-v2.2.1'
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -37,6 +37,8 @@ try {
         'bank/check.json' = 'bank'
         'visual_template.html' = '.'
         'motion_template.html' = '.'
+        'reference/animation-library.bin' = 'reference'
+        'reference/animation-previews' = 'reference/animation-previews'
         'animation-preview/index.html' = 'animation-preview'
         'demo/pelican-a.svg' = 'demo'
         'demo/pelican-b.svg' = 'demo'
@@ -55,7 +57,7 @@ try {
     $format = if ($PortableFolder) { '--onedir' } else { '--onefile' }
     $options = @(
         '--noconfirm', '--clean', '--noupx', $format, '--windowed',
-        '--name', 'CodexSentinel-v2.2', '--icon', 'sentinel.ico',
+        '--name', 'CodexSentinel-v2.2.1', '--icon', 'sentinel.ico',
         '--distpath', $OutputFolder, '--workpath', $BuildFolder,
         '--collect-data', 'lmfpd', '--collect-data', 'certifi'
     )
@@ -81,16 +83,16 @@ try {
     & $python -X utf8 -m PyInstaller @options app.py
     if ($LASTEXITCODE) { throw 'PyInstaller build failed.' }
     if ($PortableFolder) {
-        $dir = Join-Path $OutputFolder 'CodexSentinel-v2.2'
+        $dir = Join-Path $OutputFolder 'CodexSentinel-v2.2.1'
         $bundled = Join-Path $dir '_internal'
         foreach ($resource in $data.Keys) {
             if (!(Test-Path -LiteralPath (Join-Path $bundled $resource))) { throw "Missing folder resource: $resource" }
         }
-        if (!(Test-Path -LiteralPath (Join-Path $dir 'CodexSentinel-v2.2.exe'))) { throw 'Missing executable.' }
+        if (!(Test-Path -LiteralPath (Join-Path $dir 'CodexSentinel-v2.2.1.exe'))) { throw 'Missing executable.' }
         Write-Host "Built portable folder $dir"
         return
     }
-    $output = Get-Item -LiteralPath (Join-Path $OutputFolder 'CodexSentinel-v2.2.exe')
+    $output = Get-Item -LiteralPath (Join-Path $OutputFolder 'CodexSentinel-v2.2.1.exe')
     $inspect = @'
 from PyInstaller.archive.readers import CArchiveReader
 from pathlib import Path
@@ -100,7 +102,10 @@ archive = {k.replace(chr(92), "/") for k in pkg.toc}
 required = {"bank/data.bin", "bank/check.json", "sentinel.ico", "tokenizer_bank.json",
             "LICENSE-Dubias.txt", "lmfpd/templates.json", "certifi/cacert.pem",
             "demo/pelican-a.svg","demo/pelican-b.svg","visual_template.html",
-            "motion_template.html","animation-preview/index.html"}
+            "motion_template.html","animation-preview/index.html","reference/animation-library.bin"}
+previews={p.as_posix() for p in Path("reference/animation-previews").glob("*.png")}
+if len(previews)!=51: raise SystemExit('Reference preview count mismatch')
+required.update(previews)
 required.update(p.as_posix() for p in Path("licenses").rglob("*") if p.is_file())
 if missing := required - archive:
     raise SystemExit("Missing EXE resources: " + ", ".join(sorted(missing)))

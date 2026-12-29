@@ -25,7 +25,7 @@ from pages import History,Settings,ApiDialog,detail,note
 from dashboard import Dashboard
 from design import *
 
-APPNAME='Codex Sentinel 2.2'
+APPNAME='Codex Sentinel 2.2.1'
 APPICON=engine.ROOT/'sentinel.ico'
 class Window(QWidget):
     def __init__(self,folder,testing=False):
@@ -76,7 +76,7 @@ class Window(QWidget):
         self.set_pin_icon()
         self.topbar=QWidget()
         header=arrange(QHBoxLayout,self.topbar,(0,0,4,0),5)
-        pack(header,logo,label('Codex Sentinel',TEXT,17,True),label(' 2.2',MINT,11,True),1,self.pin,
+        pack(header,logo,label('Codex Sentinel',TEXT,17,True),label(' 2.2.1',MINT,11,True),1,self.pin,
              tool('mini','切换到悬浮条',self.toggle_mini),
              tool('min','最小化',self.showMinimized),tool('close','关闭或收至托盘',self.close))
         self.topbar.mousePressEvent=self.drag
@@ -357,10 +357,10 @@ class Window(QWidget):
         if pair:
             self.request('bench',pair=pair)
 
-    def studio(self,history=False,focus=None):
+    def studio(self,history=False,focus=None,references=False):
         from visual_ui import open_studio
-        open_studio(self,history,focus)
-    def request(self,kind,target=None,api=None,automatic=False,pair=None,artists=None):
+        open_studio(self,history,focus,references)
+    def request(self,kind,target=None,api=None,automatic=False,pair=None,artists=None,reference=None):
         if self.busy or self.closing or self.modal: return
         if not automatic and (not self.isVisible() or self.ismini): self.show_full()
         target=target or self.target()
@@ -390,6 +390,8 @@ class Window(QWidget):
                 text+=f'\n\n使用本机 Codex CLI，启动 {len(artists)} 次独立会话，计入 {len(artists)} 轮，消耗账号额度。完成后将作品和来源存入本机历史并打开离线 HTML。'
                 if kind=='motion':
                     text+='\n\n每次从独立空目录开始，只发送同一句题面。使用 CLI 登录和内置指令，不加载当前项目和个人配置。动画将在浏览器的隔离框架内运行。'
+                    if reference:
+                        text+=f"\n\n内置参考    {reference['model']} / {reference['effort']}\n仅生成上面一份新作。参考作品只用于本地对比，不会发给模型。"
             if kind=='finger' and not engine.model_key(target['model'],self.bank.models):
                 text+='\n\n此模型未收录，只能比较近似候选，无法核实一致性。'
             if kind=='tools': text+='\n\n只读两份临时文件，单独检查工具是否可用，不计入能力基线。'
@@ -401,19 +403,20 @@ class Window(QWidget):
             ok=note(self,'开始'+ledger.KINDS[kind]+'检测？',text,True)
             self.modal=False
             if not ok: return
-        self.begin(kinds,target,api=api,automatic=automatic,pair=pair,artists=artists)
+        self.begin(kinds,target,api=api,automatic=automatic,pair=pair,artists=artists,reference=reference)
 
     def maintenance(self,kind):
         if self.busy: return
         self.begin([kind],self.target())
 
-    def begin(self,kinds,target,api=None,automatic=False,review=None,pair=None,artists=None):
+    def begin(self,kinds,target,api=None,automatic=False,review=None,pair=None,artists=None,reference=None):
         self.cancel=threading.Event()
         self.batch=kinds.copy()
         self.total=len(kinds)
         self.pair=pair
         self.artists=artists
         self.drawings=[]
+        self.compare_reference=reference if kinds==['motion'] else None
         self.options=dict(level=self.cfg['level'],context_level=self.cfg['context_level'])
         if pair:
             self.options.update(pair=secrets.token_hex(8),seed=secrets.randbits(64),level=self.cfg['level'] or 3)
@@ -487,6 +490,8 @@ class Window(QWidget):
                 self.finish('离线自检完成')
                 note(self,'离线自检完成',f"Dubias {self.bank.version[:10]}  ·  {len(self.bank.models)} 个模型\n有效样本 {data['valid']} / 3\n\n公开样本标签    gpt-5.4\n排名第一    {data['prediction']}\n库内置信度    {percent(data['probability'])}\n\n只使用本地的公开样本，不代表你的在线模型。")
                 return
+            if self.compare_reference and data['kind']=='motion':
+                data['reference_run_id']=self.compare_reference['run_id']
             r=self.db.add(data)
             self.home.draw()
             if self.tab==1: self.history.refresh()
@@ -510,7 +515,7 @@ class Window(QWidget):
             if r['kind'] in ('visual','motion'):
                 if self.isVisible() and not self.ismini:
                     from visual_ui import shown
-                    shown(self,self.drawings)
+                    shown(self,([self.compare_reference] if self.compare_reference else [])+self.drawings)
                 else: self.notify('作品已保存','在「历史 → 历史作品」查看 HTML 报告。',r)
                 return
             if not self.automatic and self.isVisible() and not self.ismini:
@@ -538,6 +543,8 @@ class SingleInstance:
         if test: name+='.'+str(os.getpid())
         self.handle=ctypes.c_void_p(dll.CreateEventW(None,False,False,name))
         self.duplicate=dll.GetLastError()==183
+        self.version_handle=ctypes.c_void_p(dll.CreateEventW(None,False,False,name+'.references'))
+        self.old_instance=self.duplicate and dll.GetLastError()!=183
         if self.duplicate: dll.SetEvent(self.handle)
     def watch(self,w):
         self.timer=QTimer(w)
@@ -607,6 +614,16 @@ def offline_test(folder):
         picker.show()
         app.processEvents()
         picker.grab().save(str(folder/'gallery.png'))
+        import motion_library
+        picker.tabs.setCurrentIndex(picker.ref_index)
+        app.processEvents()
+        assert picker.ref_list.count()==len(picker.references)==51
+        assert len({x['model'] for x in picker.references})==9
+        assert all(motion_library.preview(x).is_file() and not picker.ref_icons[i].isNull()
+                   for i,x in enumerate(picker.references))
+        picker.grab().save(str(folder/'references.png'))
+        assert len(win.db.rows)==1 and win.db.used()==0
+        assert 'PAYLOAD64' not in motion_library.full_gallery()
         picker.hide()
         row=dict(kind='finger',model='gpt-5.4',effort='low',source='Codex',provider='offline',seconds=0,**result)
         entry=win.db.add(row)
@@ -634,7 +651,8 @@ def offline_test(folder):
             prediction=result['prediction'],confidence=result['probability'],tray=QSystemTrayIcon.isSystemTrayAvailable(),
             cli=bool(client.find_cli()),single_instance=second.duplicate,quota=0,
             dimensions=len(probe['details']),adaptive_calls=probe['actual_calls'],
-            context_percent=win.home.meter.bar.value()/10,motion_demo=picker.items.count()),indent=2),encoding='utf8')
+            context_percent=win.home.meter.bar.value()/10,motion_demo=picker.items.count(),
+            references=picker.ref_list.count(),reference_models=picker.ref_model.count()-1),indent=2),encoding='utf8')
     return 0
 
 def main():
@@ -647,7 +665,10 @@ def main():
     app.setStyleSheet(STYLE)
     if qa: return offline_test(sys.argv[2])
     instance=SingleInstance()
-    if instance.duplicate: return 0
+    if instance.duplicate:
+        if instance.old_instance and '--tray' not in sys.argv:
+            note(None,'请先退出正在运行的 2.2 版','请右击托盘中的 Codex Sentinel 图标，选择「退出」，再启动 2.2.1。新版与旧版共用历史和设置。')
+        return 0
     folder=Path(os.environ.get('LOCALAPPDATA') or Path.home()/'AppData/Local')/'CodexSentinel'
     window=Window(folder)
     instance.watch(window)

@@ -49,7 +49,7 @@ def render(rows,*,demo=False,library=False,failures=None,planned=None):
     for row in rows:
         html=safety.extract(row['svg'])
         item={k:row.get(k) for k in FIELDS}
-        item.update(html_sha256=digest(html),animated=safety.detect_animation(html),
+        item.update(reference=bool(row.get('reference')),html_sha256=digest(html),animated=safety.detect_animation(html),
                     time=datetime.fromtimestamp(row['ts']).strftime('%Y-%m-%d %H:%M:%S') if row.get('ts') else None,
                     source64=b64(html),frame64=b64(safety.frame(html)))
         works.append(item)

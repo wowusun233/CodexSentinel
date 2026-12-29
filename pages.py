@@ -220,7 +220,7 @@ class History(QWidget):
         pack(v,row(label('●  指纹置信度',MINT,12),label('●  能力得分',VIOLET,12),1,label('单位  % / 分',DIM,11)),
              self.chart,label('下方色块按本地小时汇总待复测与告警次数，颜色越亮次数越多。',DIM,11,wrap=True),rule(),self.total)
         pack(arrange(QVBoxLayout,self,(0,0,4,10),12),row((self.filter,1),self.period),panel,
-             self.hint,row(label('检测记录',TEXT,15,True),1,button('历史作品',lambda:app.studio(True),'link',28),self.export),self.items,self.more,1)
+             self.hint,row(label('检测记录',TEXT,15,True),1,button('参考模型',lambda:app.studio(references=True),'link',28),button('历史作品',lambda:app.studio(True),'link',28),self.export),self.items,self.more,1)
         self.period.currentIndexChanged.connect(self.draw)
         self.filter.currentIndexChanged.connect(self.draw)
         self.filtered=[]

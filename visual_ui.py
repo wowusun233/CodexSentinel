@@ -11,6 +11,7 @@ from ledger import nowstr
 import pelican
 import motion_report
 import motion_run
+import motion_library as refs
 
 def artworks(db):
     return [r for r in db.rows if r['kind'] in ('motion','visual') and not r.get('error')]
@@ -24,7 +25,12 @@ def shown(app,records=(),demo=False,export=False):
             raise ValueError('请选一至两份同一题面的作品。')
         report=motion_report if demo or records[0]['kind']=='motion' else pelican
         # Always rebuild the wrapper even when importing or opening a single work.
-        html=report.sample() if demo else report.build(app.db,records)
+        if demo:
+            html=report.sample()
+        elif any(r.get('reference') for r in records):
+            html=refs.comparison(app.db,records)
+        else:
+            html=report.build(app.db,records)
         if export:
             stem='鹈鹕骑自行车-动画' if report is motion_report else '鹈鹕骑自行车-静态'
             name,_=QFileDialog.getSaveFileName(app,'导出离线报告',stem+'.html','HTML (*.html)')
@@ -78,13 +84,17 @@ def playback_icon(animated):
     return QIcon(image)
 
 class Studio(QDialog):
-    def __init__(self,app,history=False,focus=None):
+    def __init__(self,app,history=False,focus=None,references=False):
         super().__init__(app)
         self.app=app
         self.targets=None
-        self.setWindowTitle('Codex Sentinel 2.2  ·  鹈鹕骑行与动画对比')
+        self.setWindowTitle('Codex Sentinel 2.2.1  ·  鹈鹕骑行与动画对比')
         area=app.screen().availableGeometry()
-        self.setFixedSize(min(area.width()-14,556),min(area.height()-60,636))
+        self.setFixedSize(min(area.width()-14,584),min(area.height()-54,688))
+        self.ref_selected=None
+        self.ref_data=refs.library()
+        self.references=self.ref_data['works']
+        self.ref_ids={r['run_id'] for r in self.references}
         self.records=artworks(app.db)
         self.icons={flag:playback_icon(flag) for flag in (False,True)}
         self.tabs=QTabWidget()
@@ -93,9 +103,12 @@ class Studio(QDialog):
          QTabBar::tab {padding:8px 19px;color:#99aabc;border-bottom:2px solid #26313f;font-weight:600;}
          QTabBar::tab:selected {color:#62e3bf;border-bottom:2px solid #62e3bf;}
         """)
-        self.tabs.addTab(self.new_test(),'新建测试')
-        self.tabs.addTab(self.gallery(focus),f'历史作品  {len(self.records)}')
-        self.tabs.setCurrentIndex(1 if history else 0)
+        self.new_index=self.tabs.addTab(self.new_test(),'新建测试')
+        self.ref_index=self.tabs.addTab(self.reference_view(),f'参考模型  {len(self.references)}')
+        self.history_index=self.tabs.addTab(self.gallery(focus),f'历史作品  {len(self.records)}')
+        self.tabs.setCurrentIndex(self.ref_index if references else self.history_index if history else self.new_index)
+        if focus and focus.get('reference_run_id') and self.compare_local.isEnabled():
+            self.pick_local()
         pack(arrange(QVBoxLayout,self,18,9),
              row(label('鹈鹕骑自行车',TEXT,19,True),label('SVG 动画',MINT,13,True),1,button('播放离线示例',lambda:shown(self,demo=True),'link',28)),
              (self.tabs,1))
@@ -107,7 +120,7 @@ class Studio(QDialog):
         target=self.app.target()
         model=target['model']
         strength=target['effort']
-        self.mode=combo(['同题动画对照','单次动画测试'])
+        self.mode=combo(['同题动画对照','单次动画测试','与内置参考对比'])
         self.mode.setMinimumWidth(150)
         try: self.catalog=motion_run.supported_levels()
         except (OSError,ValueError,TypeError,KeyError,AttributeError): self.catalog={}
@@ -127,6 +140,10 @@ class Studio(QDialog):
         pack(content,label('唯一用户题面',MINT,12,True),label(motion_report.PROMPT,TEXT,13,True,wrap=True))
         pack(box,row(label('生成方式',MUTED,13),self.mode,1,label(motion_report.VERSION,DIM,12)),question,
             label('每次在独立空目录生成，不带模板、历史作品或其他用户提示。Codex 内置指令和管理策略仍然生效。',MUTED,12,wrap=True))
+        self.ref_info=label('',MINT,13,True,wrap=True)
+        self.ref_banner,v=card(12,6)
+        pack(v,row((self.ref_info,1),button('更换参考',lambda:self.tabs.setCurrentIndex(self.ref_index),'link',26)))
+        box.addWidget(self.ref_banner)
         for i in range(2):
             card0,v=card(12,6)
             self.blocks.append(card0)
@@ -149,9 +166,17 @@ class Studio(QDialog):
         if prior in choices: menu.setCurrentText(prior)
     def changed(self):
         pair=self.mode.currentIndex()==0
+        use_ref=self.mode.currentIndex()==2
+        self.ref_banner.setVisible(use_ref)
+        if use_ref:
+            if self.active_reference() is None:
+                self.ref_model.setCurrentIndex(0)
+                self.ref_level.setCurrentIndex(0)
+            self.ref_info.setText('内置参考    '+refs.title(self.active_reference()))
         for i in range(2): self.blocks[i].setVisible(pair or i==1)
         self.blocks[1].findChild(QLabel).setText('第 2 组  ·  目标模型' if pair else '目标模型')
         self.hint.setText(('2 次独立 CLI 会话，占 2 轮。' if pair else '1 次独立 CLI 会话，占 1 轮。')+'使用本机登录，作品保存在本地，不影响能力预警。')
+        if use_ref:self.hint.setText('只生成 1 份新作，占 1 轮。完成后与内置作品盲评，参考内容不会发给模型。')
     def prepare(self):
         targets=[]
         for i in ([0,1] if self.mode.currentIndex()==0 else [1]):
@@ -159,8 +184,151 @@ class Studio(QDialog):
             if not self.app.valid_model(m,auto=True):
                 return note(self,'请检查模型 ID','请填入当前账号可用的模型 ID。')
             targets.append(dict(self.app.target(),model=m,effort=effort(self.levels[i]),provider='openai'))
+        self.ref_selected=self.active_reference() if self.mode.currentIndex()==2 else None
         self.targets=targets
         self.accept()
+    def reference_view(self):
+        view=QWidget()
+        box=arrange(QVBoxLayout,view,(0,11,0,0),8)
+        models=list(dict.fromkeys(r['model'] for r in self.references))
+        levels=[e for e in EFFORTS if any(r['effort']==e for r in self.references)]
+        self.ref_model=combo(['全部模型',*models])
+        self.ref_level=combo(['全部强度',*levels])
+        self.ref_count=label('',MUTED,12,wrap=True)
+        self.ref_all=button('打开动画库',self.open_library,'link',31)
+        self.ref_list=QListWidget()
+        self.ref_list.setIconSize(QSize(136,85))
+        self.ref_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.ref_list.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
+        self.ref_list.setStyleSheet("""
+            QListWidget {background:#10151d;border:0;outline:none;}
+            QListWidget::item {background:#18212c;border:1px solid #2b3644;border-radius:9px;
+                padding:7px;margin:2px 0;color:#d4dfea;font-size:13px;}
+            QListWidget::item:hover {border-color:#647d92;}
+            QListWidget::item:selected {background:#163632;color:#9bf1d7;border:1px solid #52bca3;}
+        """)
+        self.ref_anchor=label('',MINT,13,True,wrap=True)
+        self.ref_other=combo([])
+        self.ref_other.setMaxVisibleItems(12)
+        self.ref_open=button('打开作品',self.open_reference,'go')
+        self.ref_test=button('新测一份对比',self.test_against)
+        self.ref_save=button('导出 HTML',lambda:self.open_reference(True))
+        self.ref_icons={}
+        self.ref_list.currentItemChanged.connect(self.reference_changed)
+        self.ref_list.itemDoubleClicked.connect(lambda item:shown(self,[self.active_reference()]))
+        self.ref_other.currentIndexChanged.connect(self.comparison_changed)
+        self.ref_model.currentIndexChanged.connect(self.filter_refs)
+        self.ref_level.currentIndexChanged.connect(self.filter_refs)
+        pack(box,row((self.ref_model,5),(self.ref_level,3),self.ref_all),
+             self.ref_count,(self.ref_list,1),self.ref_anchor,
+             row(label('对照作品',MUTED,12),(self.ref_other,1)),
+             row(self.ref_test,1,self.ref_save,self.ref_open))
+        self.filter_refs()
+        return view
+    def active_reference(self):
+        it=self.ref_list.currentItem()
+        return self.references[it.data(Qt.ItemDataRole.UserRole)] if it else None
+    def filter_refs(self):
+        m=self.ref_model.currentText() if self.ref_model.currentIndex()>0 else ''
+        e=self.ref_level.currentText() if self.ref_level.currentIndex()>0 else ''
+        active=self.active_reference()
+        prior=self.ref_other.currentData()
+        self.ref_list.blockSignals(True)
+        self.ref_list.clear()
+        selected=0
+        for i,r in enumerate(self.references):
+            if (m and r['model']!=m) or (e and r['effort']!=e): continue
+            status='实测有运动' if r['playback']==['moving'] else '脚本报错 · 保留原作'
+            if r.get('attempt')==2: status+='  ·  补测'
+            text='  '+refs.title(r)+'\n  '+status+'     '+measure(r['seconds'])+'\n  输出 '+number(r['output_tokens'])+'   ·   推理 '+number(r['reasoning_tokens'])
+            if i not in self.ref_icons:
+                if refs.preview(r).is_file():
+                    pix=QPixmap(str(refs.preview(r)))
+                    self.ref_icons[i]=QIcon(pix)
+                    self.ref_icons[i].addPixmap(pix,QIcon.Mode.Selected)
+                else:self.ref_icons[i]=self.icons[r['animated']]
+            item=QListWidgetItem(self.ref_icons[i],text)
+            item.setToolTip(nowstr(r['ts'])+'  ·  请求模型与强度\n'+text.strip())
+            item.setData(Qt.ItemDataRole.UserRole,i)
+            if r is active:selected=self.ref_list.count()
+            self.ref_list.addItem(item)
+        n=self.ref_list.count()
+        if n:self.ref_list.setCurrentRow(selected)
+        self.ref_list.blockSignals(False)
+        s=f'9 个模型  ·  显示 {n} / {len(self.references)} 份  ·  强度为请求值  ·  查看不消耗额度'
+        if not n:
+            missing=any(x['model']==m+' / '+e for x in self.ref_data['failures'])
+            s='该组合首轮与补测均未交付 HTML，已保留失败记录。' if missing else '这款模型没有该档参考作品，请切换思考强度。'
+        self.ref_count.setText(s)
+        self.reference_changed()
+        if prior and prior[0]=='local':
+            self.choose_other(prior)
+    def reference_changed(self,*_):
+        current=self.active_reference()
+        prior=self.ref_other.currentData()
+        self.ref_anchor.setText('已选    '+refs.title(current) if current else '暂无可用参考作品')
+        self.ref_other.blockSignals(True)
+        self.ref_other.clear()
+        self.ref_other.addItem('仅查看上方选中的参考作品',None)
+        for i,r in enumerate(self.records):
+            if (r['kind']!='motion' or r['version']!=motion_report.VERSION or
+                r.get('demo') or r.get('run_id') in self.ref_ids): continue
+            self.ref_other.addItem('我的  ·  '+refs.title(r)+'  ·  '+nowstr(r['ts']),('local',i))
+        for i,r in enumerate(self.references):
+            if r is not current:self.ref_other.addItem('参考  ·  '+refs.title(r),('ref',i))
+        self.ref_other.blockSignals(False)
+        if prior and prior[0]=='local':self.choose_other(prior)
+        for control in (self.ref_test,self.ref_save,self.ref_open,self.ref_other):
+            control.setEnabled(current is not None)
+        if current:self.ref_info.setText('内置参考    '+refs.title(current))
+        elif self.mode.currentIndex()==2:self.mode.setCurrentIndex(1)
+        self.comparison_changed()
+    def choose_other(self,data):
+        for n in range(self.ref_other.count()):
+            if self.ref_other.itemData(n)==data:
+                self.ref_other.setCurrentIndex(n)
+                return
+    def comparison_changed(self):
+        self.ref_open.setText('开始盲评' if self.ref_other.currentData() else '打开作品')
+    def open_reference(self,export=False):
+        work=self.active_reference()
+        if not work:return
+        rows=[work]
+        other=self.ref_other.currentData()
+        if other:
+            source,i=other
+            rows.append((self.records if source=='local' else self.references)[i])
+        shown(self,rows,export=export)
+    def open_library(self):
+        try:
+            path=self.db.folder/'画作报告'/'内置参考动画库.html'
+            path.parent.mkdir(exist_ok=True)
+            html=refs.full_gallery()
+            tmp=path.with_suffix('.tmp')
+            tmp.write_text(html,encoding='utf8')
+            tmp.replace(path)
+            if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(path))):
+                note(self,'参考库已保存，请用浏览器打开',str(path))
+        except (ValueError,OSError) as exc: note(self,'无法打开参考库',str(exc))
+    def test_against(self):
+        r=self.active_reference()
+        if not r:return
+        self.models[1].setCurrentText(r['model'])
+        self.levels[1].setCurrentText(r['effort'])
+        self.mode.setCurrentIndex(2)
+        self.tabs.setCurrentIndex(self.new_index)
+    def pick_local(self):
+        rows=self.selection()
+        if len(rows)!=1:return
+        r=rows[0]
+        self.ref_model.setCurrentIndex(0)
+        self.ref_level.setCurrentIndex(0)
+        chosen=next((i for i,x in enumerate(self.references) if x['run_id']==r.get('reference_run_id')),None)
+        if chosen is None:
+            chosen=next((i for i,x in enumerate(self.references) if (x['model'],x['effort'])==(r['model'],r['effort'])),0)
+        self.ref_list.setCurrentRow(chosen)
+        self.choose_other(('local',self.records.index(r)))
+        self.tabs.setCurrentIndex(self.ref_index)
     def gallery(self,focus):
         box=QWidget()
         root=arrange(QVBoxLayout,box,(0,12,0,1),9)
@@ -181,12 +349,13 @@ class Studio(QDialog):
         self.open=button('打开 HTML',self.open_html,'go')
         self.export=button('导出 HTML',lambda:self.open_html(True))
         self.svg=button('保存 SVG',self.save_svg)
+        self.compare_local=button('与参考对比',self.pick_local)
         self.query=''
         self.limit=30
         self.focus=focus
         self.more=button('加载更多',self.extend,'link',24)
         pack(root,row((self.search,1),button('导入 HTML',self.import_html,'link',26)),row(label('选一份查看，选两份同题作品对比。旧版静态图可单独查看。',DIM,12),1,self.more),
-             (self.items,1),self.details,row(self.svg,1,self.export,self.open))
+             (self.items,1),self.details,row(self.svg,self.compare_local,1,self.export,self.open))
         self.search.textChanged.connect(self.filter)
         self.items.itemSelectionChanged.connect(self.change_selection)
         self.items.itemDoubleClicked.connect(lambda item:shown(self,[self.records[item.data(Qt.ItemDataRole.UserRole)]]))
@@ -199,7 +368,7 @@ class Studio(QDialog):
         self.fill()
     def import_html(self):
         import sys
-        base=Path(sys.executable).parent if getattr(sys,'frozen',False) else pelican.ROOT/'dist-v2.2'
+        base=Path(sys.executable).parent if getattr(sys,'frozen',False) else pelican.ROOT/'dist-v2.2.1'
         file,_=QFileDialog.getOpenFileName(self,'导入本地作品或参考图库',str(base),'HTML (*.html *.htm)')
         if not file: return
         try:
@@ -215,8 +384,10 @@ class Studio(QDialog):
         except (OSError,ValueError) as exc:
             return note(self,'未能导入',str(exc))
         self.items.clear()
+        self.ref_other.setCurrentIndex(0)
         self.records=artworks(self.db)
-        self.tabs.setTabText(1,f'历史作品  {len(self.records)}')
+        self.tabs.setTabText(self.history_index,f'历史作品  {len(self.records)}')
+        self.reference_changed()
         self.search.clear()
         self.filter('')
         if self.app.tab==1: self.app.history.refresh()
@@ -268,6 +439,9 @@ class Studio(QDialog):
         self.export.setEnabled(compatible(rows))
         self.svg.setEnabled(n==1 and rows[0]['kind']=='visual')
         self.svg.setVisible(self.svg.isEnabled())
+        self.compare_local.setEnabled(n==1 and rows[0]['kind']=='motion' and rows[0]['version']==motion_report.VERSION
+                  and not rows[0].get('demo') and rows[0].get('run_id') not in self.ref_ids)
+        self.compare_local.setVisible(n==1 and rows[0]['kind']=='motion')
         self.open.setText('对比 HTML' if n==2 else '打开 HTML')
         if n>2: msg='一次最多对比两份，请取消多余的选择。'
         elif n==2 and not compatible(rows): msg='这两份作品的题面不同。请选择两份动画，或两幅旧版静态图。'
@@ -287,12 +461,13 @@ class Studio(QDialog):
             try: Path(name).write_text(pelican.sanitize(self.db.artwork(r['id'])),encoding='utf8')
             except (OSError,ValueError) as exc: note(self,'无法保存',str(exc))
 
-def open_studio(app,history=False,focus=None):
+def open_studio(app,history=False,focus=None,references=False):
     if app.busy: return app.message('请等待当前任务完成',AMBER)
     if not app.isVisible() or app.ismini: app.show_full()
-    dlg=Studio(app,history,focus)
+    dlg=Studio(app,history,focus,references)
     accepted=dlg.exec()
     targets=dlg.targets
+    reference=dlg.ref_selected
     dlg.deleteLater()
     if accepted and targets:
-        app.request('motion',targets[0],artists=targets)
+        app.request('motion',targets[0],artists=targets,reference=reference)

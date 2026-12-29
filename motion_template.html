@@ -359,7 +359,7 @@ function draw(){
         for(const s of ['用时 '+value(w.seconds)+' 秒','输入 '+value(w.input_tokens),'输出 '+value(w.output_tokens),'推理 '+value(w.reasoning_tokens)])row.append(el('span','',s))
         meta.append(row,el('p','','请求模型 '+w.model+'　·　请求强度 '+(w.effort||'默认')),
              el('p','','CLI 返回型号 '+(w.reported||'未提供')+'　·　返回强度 '+(w.reported_effort||'未提供')),
-             el('p','',w.time+'　·　'+w.source+' / '+w.provider+'　·　'+w.version),
+             el('p','',(w.reference?'内置参考　·　':'')+w.time+'　·　'+w.source+' / '+w.provider+'　·　'+w.version),
              el('p',alertStatus(w)?'fault':'',(w.initial_entries===0?'初始目录 0 项':'初始目录未知')+'　·　'+playback(w)+(w.attempt===2?'　·　首轮未交付，补测 1 次':'')))
       }
     }
